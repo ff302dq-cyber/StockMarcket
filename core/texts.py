@@ -123,8 +123,10 @@ def cmt_prompt(sender: str, code: str, name: str, biz: str, founder: str, words:
     if market:
         head = f"""群友【{sender}】在交易所里对整个市场发表见解：
 “{words}”
-这段话没有点名哪家公司，结果被市场随机套到了股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）头上。"""
-        tail = "，点评时顺带调侃一下这家公司莫名其妙被波及"
+市场听完，认定这段话说的就是股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）。"""
+        tail = (f"。这段话里没提“{name}”，你要一本正经地胡说八道，从公司名、主营、创始人里找角度，"
+                "把这段话硬解读成就是在说这家公司，再顺理成章推出涨跌。越离谱越要说得煞有介事、言之凿凿，"
+                "像在做严肃的行情分析；不准说这家公司是被波及、躺枪、遭殃、无辜、莫名其妙、碰巧、被随机选中")
     else:
         head = f"""群友【{sender}】在交易所里对股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）发言造势：
 “{words}”"""

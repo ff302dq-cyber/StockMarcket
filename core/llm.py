@@ -62,7 +62,7 @@ class DingLLM:
                 resp = await billed_generate(self.context, event, kind, silent=True, **kwargs)
             if resp is None:
                 return None
-            out = str(getattr(resp, "completion_text", "") or "").strip()
+            out = tidy(getattr(resp, "completion_text", "")).strip()
             return out or None
         except Exception as e:
             logger.warning(f"[交易所] 调用模型失败（{kind}）: {e}")
@@ -83,6 +83,15 @@ def parse_json(text: str) -> dict | None:
         return data if isinstance(data, dict) else None
     except json.JSONDecodeError:
         return None
+
+
+_TIDY = str.maketrans({"\u300c": "“", "\u300d": "”", "\u300e": "“", "\u300f": "”",
+                       "\u00b7": "", "\u30fb": "", "\u2027": "", "\u2022": ""})
+
+
+def tidy(text) -> str:
+    """发出去的文字统一过一遍：直角引号换成双引号，间隔点直接去掉"""
+    return str(text or "").translate(_TIDY)
 
 
 def clip(text, limit: int) -> str:

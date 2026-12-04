@@ -12,7 +12,7 @@ from astrbot.api.star import Context, Star, register
 
 from .core import texts as T
 from .core.bank import BankNotReady, XinBank
-from .core.llm import DingLLM, clip
+from .core.llm import DingLLM, clip, tidy
 from .core.market import arrows, parse_tiers, roll_change
 from .core.store import StockStore, today
 
@@ -172,6 +172,7 @@ class DingStockPlugin(Star):
 
     def _r(self, event, text: str):
         """引用触发的那条消息回复"""
+        text = tidy(text)
         mid = self._msg_id(event)
         if mid:
             return event.chain_result([Reply(id=mid), Plain(text=text)])
@@ -185,7 +186,7 @@ class DingStockPlugin(Star):
         event.stop_event()
         uid = str(event.get_sender_id() or "")
         said = clip(str(event.message_str or "").strip(), 30)
-        msg = f"【交易所提示】你在群里发的“{said}”\n{text}" if said else f"【交易所提示】{text}"
+        msg = tidy(f"【交易所提示】你在群里发的“{said}”\n{text}" if said else f"【交易所提示】{text}")
         ways = [{}] + ([{"group_id": int(gid)}] if gid.isdigit() else [])
         for extra in ways:
             try:
@@ -210,7 +211,9 @@ class DingStockPlugin(Star):
                            uid: str = "") -> bool:
         import astrbot.api.message_components as Comp
 
-        texts = [str(t) for t in texts if str(t).strip()]
+        texts = [tidy(t) for t in texts if str(t).strip()]
+        head = tidy(head)
+        preview = [tidy(x) for x in preview] if preview else preview
         if not texts or bot is None:
             return False
         self_id = self._self_id
@@ -274,7 +277,7 @@ class DingStockPlugin(Star):
         ways = [{}] + ([{"group_id": int(gid)}] if gid.isdigit() else [])
         for extra in ways:
             try:
-                ret = await event.bot.call_action("send_private_msg", user_id=int(uid), message=text, **extra)
+                ret = await event.bot.call_action("send_private_msg", user_id=int(uid), message=tidy(text), **extra)
                 if isinstance(ret, dict) and (ret.get("status") == "failed" or ret.get("retcode") not in (None, 0)):
                     raise RuntimeError(str(ret))
                 return True
@@ -419,7 +422,7 @@ class DingStockPlugin(Star):
             if await self._forward_raw(self._bot, e["gid"], title, [text], [sys_line, line]):
                 return
         if e["umo"]:
-            await self.context.send_message(e["umo"], MessageChain([Plain(text=text)]))
+            await self.context.send_message(e["umo"], MessageChain([Plain(text=tidy(text))]))
 
     async def _shock(self, gid: str) -> None:
         """突发事件：有人 look 时按概率触发，随机挑一家：破产、被收购、大涨、大跌。全用预设文案，不调模型"""
@@ -484,7 +487,7 @@ class DingStockPlugin(Star):
             if await self._forward_raw(self._bot, s["group_id"], title, [text], [sys_line, line]):
                 return
         if s["umo"]:
-            await self.context.send_message(s["umo"], MessageChain([Plain(text=text)]))
+            await self.context.send_message(s["umo"], MessageChain([Plain(text=tidy(text))]))
 
     # ========= 上市 =========
 
@@ -902,7 +905,7 @@ class DingStockPlugin(Star):
             f"【现价】{self._money(new)}",
         ])
         said = f"【{name}】{'对整个市场发表见解' if market else '说'}：“{clip(words, 100)}”"
-        res = await self._fold(event, [said, reply, result], "市场见解" if market else "股民发言", s["name"],
+        res = await self._fold(event, [said, reply, result], "股民见解" if market else "股民发言", s["name"],
                                preview=[clip(said, 40), f"{code} {s['name']} 受此影响{word} {abs(ch) * 100:.0f}%"])
         if res is not None:
             yield res
