@@ -85,18 +85,10 @@ def event_prompt(e: dict) -> str:
 def quit_prompt(founder: str, line: str, words: str, mult: float, price: str, holders: int) -> str:
     """主动退市：出价倍数由代码掷好，小丁编买家、圆为什么是这个价"""
     said = f"创始人临走前说：“{words}”" if words else "创始人什么也没说，签完字就走了。"
-    if mult >= 1.5:
-        mood = "这是天价，买家疯了一样抢"
-    elif mult >= 1:
-        mood = "比现价高，买家挺识货"
-    elif mult >= 0.6:
-        mood = "比现价低，买家压了价"
-    else:
-        mood = "几乎是白菜价贱卖，股东们被狠狠割了一刀"
     return f"""创始人【{founder}】主动把公司 {line} 卖掉退市了，{holders} 位股东按卖价强制套现。
 {said}
 {_cmt_rule() if words else ""}
-没问题的话：卖价是现价的 {mult * 100:.0f}%（每份 {price}），{mood}，这个结果已经定了。
+没问题的话：卖价是现价的 {mult * 100:.0f}%（每份 {price}），这个结果已经定了。
 买家由你来编，天马行空，越离谱越好：可以是外星文明、隔壁小区的广场舞队、三百年后的某个人、一只成了精的猫、某位小天干，什么都行，但要跟这家公司的业务扯得上关系。买家的名字不超过12个字。
 再用你的口吻写一段话，五十到七十字：说清楚买家是谁、为什么偏偏出这个价（为什么是现价的 {mult * 100:.0f}%，要贴着这家公司、创始人说的话一本正经地圆，不要说是随机的），顺带锐评一下创始人跑路，温和地锐评，绵里藏针。少用星象天象之类的词。
 只输出 JSON：{{"ok": true, "buyer": "买家", "reply": "那段话"}}"""
