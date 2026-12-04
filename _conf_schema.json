@@ -289,6 +289,36 @@
     "default": 5,
     "hint": "分钟"
   },
+  "cmt_limit": {
+    "description": "发言次数",
+    "type": "int",
+    "default": 2,
+    "hint": "同一个人对同一支股票，在下面这个时间窗里最多 *cmt 几次。填 0 不限"
+  },
+  "cmt_window_minutes": {
+    "description": "发言时间窗",
+    "type": "float",
+    "default": 10,
+    "hint": "分钟"
+  },
+  "cmt_min_pct": {
+    "description": "发言影响最低",
+    "type": "float",
+    "default": -20,
+    "hint": "百分比。每次发言后股价当场在最低和最高之间随机变动，跟发言内容无关，小丁负责圆。冲破破产线或收购线照常破产、被收购"
+  },
+  "cmt_max_pct": {
+    "description": "发言影响最高",
+    "type": "float",
+    "default": 20,
+    "hint": "百分比"
+  },
+  "cmt_max_len": {
+    "description": "发言最长",
+    "type": "int",
+    "default": 100,
+    "hint": "字数"
+  },
   "trend_hours": {
     "description": "走势显示几次",
     "type": "int",
@@ -348,5 +378,11 @@
     "type": "bool",
     "default": false,
     "hint": "关着就直接不说话，开着就退回群里引用回复"
+  },
+  "trade_to_private": {
+    "description": "买卖和 look 发小窗",
+    "type": "bool",
+    "default": true,
+    "hint": "*buy *sell *look 的结果私聊发给本人，群里不刷屏。小窗发不出去时退回群里。突发事件、上市、预测、发言照旧发群里"
   }
 }

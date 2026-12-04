@@ -24,7 +24,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "2.1",
+    "2.2",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -266,6 +266,39 @@ class DingStockPlugin(Star):
         if not gid or limit <= 0 or len(text) <= limit:
             return self._r(event, text)
         return await self._fold(event, [text], label, who or self._card(event))
+
+    async def _pm_text(self, event, text: str) -> bool:
+        """成功的结果私聊发给本人：先走好友私聊，再走临时会话。发成功返回 True"""
+        gid = str(event.get_group_id() or "")
+        uid = str(event.get_sender_id() or "")
+        ways = [{}] + ([{"group_id": int(gid)}] if gid.isdigit() else [])
+        for extra in ways:
+            try:
+                ret = await event.bot.call_action("send_private_msg", user_id=int(uid), message=text, **extra)
+                if isinstance(ret, dict) and (ret.get("status") == "failed" or ret.get("retcode") not in (None, 0)):
+                    raise RuntimeError(str(ret))
+                return True
+            except Exception as e:
+                logger.warning(f"[交易所] 私聊发给 {uid} 失败: {e}")
+        return False
+
+    async def _private(self, event, texts: list[str], label: str, preview=None, fold: bool = False):
+        """买卖、look 的结果发小窗，群里不刷屏。小窗发不出去就退回群里"""
+        if not event.get_group_id() or not self.config.get("trade_to_private", True):
+            if fold:
+                return await self._fold(event, texts, label, self._card(event), preview)
+            return await self._s(event, "\n".join(texts), label)
+        if fold:
+            ok = await self._forward_raw(event.bot, "", f"{label}-【{self._card(event)}】", texts, preview,
+                                         uid=str(event.get_sender_id()))
+        else:
+            ok = await self._pm_text(event, "【交易所】" + "\n".join(texts))
+        if ok:
+            event.stop_event()
+            return None
+        if fold:
+            return await self._fold(event, texts, label, self._card(event), preview)
+        return await self._s(event, "\n".join(texts), label)
 
     # ========= 前置检查 =========
 
@@ -600,7 +633,7 @@ class DingStockPlugin(Star):
             if div > 0:
                 self.bank.add(s["founder_uid"], div, s["founder_name"])
         text = f"买入 {code} {s['name']} {n} 份，每份 {self._money(price)}，花 {cost + fee}（手续费 {fee}）"
-        yield await self._s(event, text, "买入结果")
+        yield await self._private(event, [text], "买入结果")
 
     @filter.command("sell")
     async def cmd_sell(self, event: AstrMessageEvent):
@@ -641,7 +674,7 @@ class DingStockPlugin(Star):
         pnl = got - part_cost
         tag = f"赚 {pnl}" if pnl >= 0 else f"亏 {-pnl}"
         text = f"卖出 {code} {s['name']} {n} 份，每份 {self._money(price)}，到手 {got}，这笔{tag}"
-        yield await self._s(event, text, "卖出结果")
+        yield await self._private(event, [text], "卖出结果")
 
     # ========= 看行情 =========
 
@@ -721,7 +754,7 @@ class DingStockPlugin(Star):
         preview = [f"领涨 {best[1]['code']} {best[1]['name']} 较发行{self._pct(best[0])}"]
         if len(rows) > 1:
             preview.append(f"垫底 {worst[1]['code']} {worst[1]['name']} 较发行{self._pct(worst[0])}")
-        res = await self._fold(event, texts, "天象行情", self._card(event), preview)
+        res = await self._private(event, texts, "天象行情", preview, fold=True)
         if res is not None:
             yield res
 
@@ -791,6 +824,79 @@ class DingStockPlugin(Star):
         if res is not None:
             yield res
 
+    @filter.command("cmt")
+    async def cmd_cmt(self, event: AstrMessageEvent):
+        """发言：*cmt 代码 理由。群友给某支股票吹风，小丁点评，股价当场随机变动"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        mm = re.fullmatch(r"(\d{4})\s+(.+)", self._args(event, "cmt"), flags=re.S)
+        if not mm:
+            yield await self._f(event, f"发言写成 {self._p()}cmt 四位代码 你想说的话，比如 {self._p()}cmt 1234 这家公司明天就要上天。")
+            return
+        code, words = mm.group(1), mm.group(2).strip()
+        if len(words) > self._int("cmt_max_len", 100):
+            yield await self._f(event, f"发言太长了，{self._int('cmt_max_len', 100)} 个字以内。")
+            return
+        if self._hit(words, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords")):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+        s = self.store.by_code(gid, code)
+        if s is None or s["status"] != "active":
+            yield await self._f(event, f"{code} 不在市，没有这家公司了。")
+            return
+        win = self._float("cmt_window_minutes", 10) * 60
+        limit = self._int("cmt_limit", 2)
+        key = f"cmt:{gid}:{uid}:{code}"
+        now = time.time()
+        log = [t for t in self._pred_log.get(key, []) if now - t < win]
+        if limit > 0 and len(log) >= limit:
+            wait = int(win - (now - log[0])) + 1
+            yield await self._f(event, f"你刚给 {code} {s['name']} 说过 {limit} 次话了，{wait // 60} 分 {wait % 60} 秒后再来。")
+            self._pred_log[key] = log
+            return
+
+        lo, hi = self._float("cmt_min_pct", -20), self._float("cmt_max_pct", 20)
+        ch = random.uniform(min(lo, hi), max(lo, hi)) / 100
+        data = await self.llm.json(event, "stock_cmt", T.cmt_prompt(name, code, s["name"], s["biz"], s["founder_name"],
+                                                                    words, ch)) or {}
+        if data.get("ok") is False:
+            reply = clip(data.get("reply"), 80) or T.T_REJECT_DIRTY
+            yield await self._f(event, reply)
+            return
+        log.append(now)
+        self._pred_log[key] = log
+        reply = clip(data.get("reply"), 120) or random.choice(T.T_CMT_UP if ch >= 0 else T.T_CMT_DOWN)
+
+        price, ipo = float(s["price"]), float(s["ipo_price"])
+        new = max(0.01, price * (1 + ch))
+        hist = self.store.hist(s) + [round(ch, 4)]
+        end = None
+        cap_mult = self._float("acquire_mult", 5)
+        if new <= ipo * self._float("bankrupt_pct", 10) / 100:
+            end = "bankrupt"
+        elif cap_mult > 1 and new >= ipo * cap_mult:
+            new, end = ipo * cap_mult, "acquired"
+        self.store.save_price(s["id"], new, hist, 0)
+        word = "上涨" if ch >= 0 else "下跌"
+        result = "\n".join([
+            f"【代码】{code}",
+            f"【公司名】{s['name']}",
+            f"【受此影响】{word} {abs(ch) * 100:.0f}%",
+            f"【现价】{self._money(new)}",
+        ])
+        said = f"【{name}】说：“{clip(words, 100)}”"
+        res = await self._fold(event, [said, reply, result], "股民发言", s["name"],
+                               preview=[clip(said, 40), f"{code} {s['name']} 受此影响{word} {abs(ch) * 100:.0f}%"])
+        if res is not None:
+            yield res
+        if end:
+            await self._broadcast(self._finish(s["id"], end, new))
+
     @filter.command("gshelp")
     async def cmd_help(self, event: AstrMessageEvent):
         """交易所说明"""
@@ -801,11 +907,13 @@ class DingStockPlugin(Star):
             "天象交易所\n指令字母后面要带空格，股票代码是四位数，份数只写整数。",
             f"{p}ipo 公司名 主营业务\n申请上市。小丁可能驳回，驳回扣一点审核费；通过要交上市费，创始人白拿一些股份。"
             f"每人同时最多创办 {self._int('founder_max_active', 1)} 家在市公司，每群最多 {self._int('max_active', 20)} 家同时在市。",
-            f"{p}buy 代码 份数\n按现价买入，收一点手续费。每支股票最多持有价值 {cap} 金币。别人买你创办的公司，你能拿分红。",
-            f"{p}sell 代码 份数\n按现价卖出，全卖写 {p}sell 代码 全部。",
+            f"{p}buy 代码 份数\n按现价买入，结果发小窗，收一点手续费。每支股票最多持有价值 {cap} 金币。别人买你创办的公司，你能拿分红。",
+            f"{p}sell 代码 份数\n按现价卖出，结果发小窗。全卖写 {p}sell 代码 全部。",
             f"{p}pred 代码\n请小丁分析一支在市股票，给出下次刷新的涨跌概率和他的信心。每次调一次模型，话费记给发起的人。\n"
             f"同一支股票每人 {self._int('pred_window_minutes', 5)} 分钟内最多问 {self._int('pred_limit', 3)} 次。",
-            f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几小时的走势。你买过的股票下面会多一行，写你持有几份、市值多少。",
+            f"{p}cmt 代码 你想说的话\n给一支股票发言造势：吹牛、夸、损、求小丁都行。小丁看完会点评，市场当场跟着反应，股价可能涨也可能跌。每次调一次模型，话费记给发言的人。"
+            f"同一支股票每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发言 {self._int('cmt_limit', 2)} 次。",
+            f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
             "市场还会有突发事件，随机让某家公司暴涨、暴跌、突然倒闭或者被高价收购，都会在群里当场播报。",
