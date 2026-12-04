@@ -24,7 +24,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "2.9",
+    "3.0",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -669,6 +669,10 @@ class DingStockPlugin(Star):
         if n > held_n:
             yield await self._f(event, f"你只有 {held_n} 份 {code} {s['name']}。")
             return
+        left = float(self.store.kv_get(f"zalock:{s['id']}:{uid}", "0") or 0) - time.time()
+        if left > 0:
+            yield await self._f(event, f"你给 {code} {s['name']} 砸过钱，这支股票还锁着，{self._mins(left)}后才能卖。")
+            return
         price = float(s["price"])
         gross = int(math.floor(price * n))
         fee = min(gross, max(1, int(math.ceil(gross * self._float("trade_fee_pct", 1) / 100)))) if gross else 0
@@ -1014,10 +1018,42 @@ class DingStockPlugin(Star):
         for sid, end, new in ends:
             await self._broadcast(self._finish(sid, end, new))
 
+    def _za_roll(self) -> float:
+        """砸钱的涨跌：先掷翻车，没翻车就按档位表抽，档位按最高涨幅的百分比写，最高涨幅从配置读"""
+        if random.random() * 100 < self._float("za_backfire_pct", 10):
+            down = max(1.0, abs(self._float("za_max_down_pct", 10)))
+            return -random.uniform(1, down) / 100
+        top = max(1.0, self._float("za_max_up_pct", 500))
+        tiers = []
+        for line in self._list("za_tiers") or ["40,0,10", "30,10,30", "20,30,60", "10,60,100"]:
+            try:
+                w, lo, hi = [float(x) for x in str(line).replace("，", ",").split(",")[:3]]
+            except ValueError:
+                continue
+            if w > 0 and 0 <= lo <= hi:
+                tiers.append((w, lo, hi))
+        tiers = tiers or [(1, 0, 100)]
+        _, lo, hi = random.choices(tiers, weights=[t[0] for t in tiers])[0]
+        return max(1.0, top * random.uniform(lo, hi) / 100) / 100
+
+    def _za_lock_minutes(self, amount: int) -> float:
+        """砸得越多锁得越久，卡在最短和最长之间"""
+        per = self._float("za_lock_per_100", 3)
+        lo, hi = self._float("za_lock_min_minutes", 5), self._float("za_lock_max_minutes", 180)
+        return max(min(lo, hi), min(max(lo, hi), amount / 100 * per))
+
+    @staticmethod
+    def _mins(sec: float) -> str:
+        sec = max(1, int(sec))
+        h, m, s = sec // 3600, sec % 3600 // 60, sec % 60
+        if h:
+            return f"{h} 小时 {m} 分"
+        return f"{m} 分 {s} 秒" if m else f"{s} 秒"
+
     @filter.command("cmtza")
     async def cmd_cmtza(self, event: AstrMessageEvent):
-        """砸钱造势：*cmtza 代码 金额 想说的话。钱花在舆论投流上，小丁看钱数、内容、股价决定涨跌，以涨为主。
-        模型没调成就不扣钱、不动股价"""
+        """砸钱造势：*cmtza 代码 金额 想说的话。钱花在舆论投流上，涨跌全由代码随机（以涨为主，跟砸多少无关），
+        小丁只负责审核和圆。砸完这支股票锁仓一段时间，砸得越多锁得越久"""
         event.stop_event()
         g = await self._gate(event)
         if g is not None:
@@ -1057,20 +1093,14 @@ class DingStockPlugin(Star):
             yield await self._f(event, f"你只有 {self.bank.coins(uid, name)} 金币，砸不出 {amount}。")
             return
 
-        # 涨幅上限跟着砸的钱走：满仓的人砸钱拉盘，最多也就赚回砸进去的钱，平均下来不划算
-        cap = max(1, self._int("hold_cap", 20000))
-        up = min(self._float("za_max_up_pct", 30), amount / cap * 100 * self._float("za_power", 1.0))
-        up = max(1.0, up)
-        down = -abs(self._float("za_max_down_pct", 10))
-        data = await self.llm.json(event, "stock_za", T.za_prompt(name, self._stock_line(s), amount, words, down, up))
+        # 混乱邪恶：砸多少钱跟涨多少没关系，涨跌全由代码随机，小丁只负责圆
+        ch = self._za_roll()
+        data = await self.llm.json(event, "stock_za", T.za_prompt(name, self._stock_line(s), amount, words, ch))
         if data and data.get("ok") is False:
             yield await self._f(event, (clip(data.get("reply"), 80) or T.T_REJECT_DIRTY) + "\n【没砸出去，不扣钱】")
             return
-        ch = self._judge_pct(data.get("pct"), down, up) if data else None
-        reply = clip(data.get("reply"), 120) if data else ""
-        if ch is None or not reply:
-            yield await self._f(event, "小丁这会儿联系不上（没有话费或网络波动），这次没砸出去，金币一分没扣。")
-            return
+        reply = (clip(data.get("reply"), 120) if data else "") or \
+            random.choice(T.T_ZA_UP if ch >= 0 else T.T_ZA_DOWN) + T.no_fee("砸钱")
         if not self.bank.try_spend(uid, amount, name):
             yield await self._f(event, "就差一点，你的钱不够砸了。")
             return
@@ -1087,10 +1117,14 @@ class DingStockPlugin(Star):
             where = f"【去向】{amount - to_founder} 金币砸进了舆论投流和媒体通稿，{to_founder} 金币进了创始人【{s['founder_name']}】的腰包"
         else:
             where = "【去向】全部砸进了舆论投流和媒体通稿"
+        lock = self._za_lock_minutes(amount)
+        lock_key = f"zalock:{s['id']}:{uid}"
+        until = max(float(self.store.kv_get(lock_key, "0") or 0), time.time() + lock * 60)
+        self.store.kv_set(lock_key, until)
         new, end, result = self._cmt_hit(s, ch)
         said = f"【{name}】给 {code} {s['name']} 砸了 {amount} 金币" + (f"：“{clip(words, 100)}”" if words else "")
         word = "上涨" if ch >= 0 else "下跌"
-        res = await self._fold(event, [said, reply, f"{result}\n【砸了】{amount} 金币\n{where}"], "砸钱造势", s["name"],
+        res = await self._fold(event, [said, reply, f"{result}\n【砸了】{amount} 金币\n{where}\n【锁仓】{self._mins(until - time.time())}内不能卖出这支股票"], "砸钱造势", s["name"],
                                preview=[clip(said, 40), f"{code} {s['name']} 受此影响{word} {abs(ch) * 100:.0f}%"])
         if res is not None:
             yield res
@@ -1115,8 +1149,8 @@ class DingStockPlugin(Star):
             f"同一支股票每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发言 {self._int('cmt_limit', 2)} 次。",
             f"{p}cmt 你想说的话\n不带代码，对整个市场发表见解。市场会随机挑 {self._int('cmt_market_min', 1)} 到 {self._int('cmt_market_max', 3)} 支在市股票各自涨跌，后果和点名发言一样。"
             f"每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发表 {self._int('cmt_limit', 2)} 次。",
-            f"{p}cmtza 代码 金额 你想说的话\n给一支股票砸钱造势，钱花在舆论、投流、媒体通稿上。小丁看你砸了多少、说了什么、股价在什么位置，决定市场怎么反应，大多数时候会涨。"
-            f"每次调一次模型，话费记给砸钱的人；小丁联系不上时不扣钱。",
+            f"{p}cmtza 代码 金额 你想说的话\n给一支股票砸钱造势，钱花在舆论、投流、媒体通稿上。市场玄学得很，大多数时候会涨，砸得少也可能涨疯，砸得多也可能纹丝不动，偶尔还会翻车。"
+            f"砸完这支股票会锁仓一段时间，砸得越多锁得越久，锁着的时候卖不出去。每次调一次模型，话费记给砸钱的人。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"

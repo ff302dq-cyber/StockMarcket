@@ -350,22 +350,33 @@
     "hint": "一次最多砸多少金币，填 0 不限"
   },
   "za_max_up_pct": {
-    "description": "砸钱涨幅封顶",
+    "description": "砸钱最高涨幅",
     "type": "float",
-    "default": 30,
-    "hint": "百分比。砸再多钱，一次最多涨这么多"
+    "default": 500,
+    "hint": "百分比。砸钱最多涨这么多，下面档位表里的比例都按它算。砸多少钱跟涨多少没关系，全靠运气"
   },
-  "za_power": {
-    "description": "砸钱涨幅系数",
+  "za_tiers": {
+    "description": "砸钱涨幅档位表",
+    "type": "list",
+    "default": [
+      "40,0,10",
+      "30,10,30",
+      "20,30,60",
+      "10,60,100"
+    ],
+    "hint": "每行写 权重,最低,最高。最低和最高是占“砸钱最高涨幅”的百分比，比如最高涨幅 500 时，10,60,100 表示权重 10、涨 300% 到 500%。每次砸钱先按权重抽一档，再在档里随机。最少涨 1%"
+  },
+  "za_backfire_pct": {
+    "description": "砸钱翻车概率",
     "type": "float",
-    "default": 1.0,
-    "hint": "一次能涨的上限 = 砸的钱 ÷ 单支持仓上限 × 100% × 这个系数，再被涨幅封顶卡住。系数为 1 时，满仓的人砸钱拉盘最多赚回砸进去的钱，平均下来不划算；调大了就有人能靠砸钱套利"
+    "default": 10,
+    "hint": "百分比。翻车了就改成下跌，跌幅在 1% 到“砸钱最多跌”之间随机"
   },
   "za_max_down_pct": {
     "description": "砸钱最多跌",
     "type": "float",
     "default": 10,
-    "hint": "百分比。砸钱翻车时最多跌这么多，小丁以涨为主，只有喊的话明显唱衰或者砸法离谱才会跌"
+    "hint": "百分比。砸钱翻车时最多跌这么多"
   },
   "za_founder_pct": {
     "description": "砸钱分给创始人的概率",
@@ -389,6 +400,24 @@
     "description": "砸钱时间窗",
     "type": "float",
     "default": 10,
+    "hint": "分钟"
+  },
+  "za_lock_per_100": {
+    "description": "砸钱锁仓 每 100 金币几分钟",
+    "type": "float",
+    "default": 3,
+    "hint": "砸完以后，砸钱的人在一段时间内卖不了这支股票，砸得越多锁得越久：锁仓分钟数 = 砸的钱 ÷ 100 × 这个数，再卡在最短和最长之间。重复砸会取更晚的那个解锁时间"
+  },
+  "za_lock_min_minutes": {
+    "description": "砸钱锁仓最短",
+    "type": "float",
+    "default": 5,
+    "hint": "分钟"
+  },
+  "za_lock_max_minutes": {
+    "description": "砸钱锁仓最长",
+    "type": "float",
+    "default": 180,
     "hint": "分钟"
   },
   "trend_hours": {
