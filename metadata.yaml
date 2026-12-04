@@ -1,7 +1,7 @@
 name: astrbot_plugin_ding_stock
 display_name: 小丁的天象交易所
 desc: 小丁的股市：群友自己写公司上市，股价每隔几分钟完全随机涨跌，破产退市或被收购，金币和辛辛拍卖行通用
-version: "2.2"
+version: "2.3"
 author: 菌菌
 repo: https://github.com/ff302dq-cyber/StockMarcket
 support_platforms:
