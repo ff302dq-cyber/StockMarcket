@@ -140,12 +140,12 @@ class StockStore:
         with self._lock:
             return self._db.execute("SELECT * FROM stocks WHERE id=?", (int(sid),)).fetchone()
 
-    def founder_active(self, group_id: str, uid: str) -> sqlite3.Row | None:
+    def founder_active(self, group_id: str, uid: str) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(
-                "SELECT * FROM stocks WHERE group_id=? AND founder_uid=? AND status='active'",
+                "SELECT * FROM stocks WHERE group_id=? AND founder_uid=? AND status='active' ORDER BY id",
                 (str(group_id), str(uid)),
-            ).fetchone()
+            ).fetchall()
 
     def used_codes(self, group_id: str) -> set[str]:
         with self._lock:

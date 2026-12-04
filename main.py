@@ -23,8 +23,8 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
 @register(
     "astrbot_plugin_ding_stock",
     "菌菌",
-    "丁公子天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "1.5",
+    "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
+    "1.6",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -35,6 +35,7 @@ class DingStockPlugin(Star):
         self.bank = XinBank(str(self.config.get("xin_db_path", "") or ""), self._int("start_coins", 5000))
         self.llm = DingLLM(context, self.config.get)
         self._look_cd: dict[str, float] = {}
+        self._pred_log: dict[str, list[float]] = {}
         # 小丁发出去的合并转发：消息 id -> 里面的文字。群友引用它问小丁时，把内容塞给模型
         self._sent: "OrderedDict[str, str]" = OrderedDict()
         # 上市那条消息：破产收购时小丁说话的话费记给创始人，用的就是这个。bot 重启后就没了，改用模板
@@ -414,8 +415,10 @@ class DingStockPlugin(Star):
             return
 
         mine = self.store.founder_active(gid, uid)
-        if mine is not None:
-            yield await self._f(event, f"你已经是 {mine['code']} {mine['name']} 的创始人了，等这家公司退市再来。")
+        cap_found = self._int("founder_max_active", 1)
+        if cap_found > 0 and len(mine) >= cap_found:
+            names = "、".join(f"{s['code']} {s['name']}" for s in mine)
+            yield await self._f(event, f"你已经是 {names} 的创始人了，每人同时最多创办 {cap_found} 家在市公司，等有一家退市再来。")
             return
         until = float(self.store.kv_get(f"bkcd:{gid}:{uid}", "0") or 0)
         if until > time.time():
@@ -643,6 +646,71 @@ class DingStockPlugin(Star):
         if res is not None:
             yield res
 
+    @filter.command("pred")
+    async def cmd_pred(self, event: AstrMessageEvent):
+        """预测：*pred 代码。小丁装模作样地点评，和真实走势毫无关系"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid = str(event.get_group_id()), str(event.get_sender_id())
+        await self._step(gid)
+        m = re.fullmatch(r"(\d{4})", self._args(event, "pred"))
+        if not m:
+            yield await self._f(event, f"预测写成 {self._p()}pred 四位代码，比如 {self._p()}pred 1234。")
+            return
+        code = m.group(1)
+        s = self.store.by_code(gid, code)
+        if s is None or s["status"] != "active":
+            yield await self._f(event, f"{code} 不在市，星盘上没有这家公司了。")
+            return
+        win = self._float("pred_window_minutes", 5) * 60
+        limit = self._int("pred_limit", 3)
+        key = f"{gid}:{uid}:{code}"
+        now = time.time()
+        log = [t for t in self._pred_log.get(key, []) if now - t < win]
+        if limit > 0 and len(log) >= limit:
+            wait = int(win - (now - log[0])) + 1
+            yield await self._f(event, f"{code} {s['name']} 你刚问过 {limit} 次了，星象没那么快变，{wait // 60} 分 {wait % 60} 秒后再来。")
+            self._pred_log[key] = log
+            return
+        log.append(now)
+        self._pred_log[key] = log
+
+        price = float(s["price"])
+        vs = self._pct(price / float(s["ipo_price"]) - 1)
+        trend = arrows(self.store.hist(s), self._int("trend_hours", 6)) or "刚上市"
+        mood = random.choice(T.PRED_MOODS)
+        data = await self.llm.json(event, "stock_pred",
+                                   T.pred_prompt(code, s["name"], s["biz"], s["founder_name"],
+                                                 self._money(price), vs, trend, mood)) or {}
+        comment = clip(data.get("comment"), 120) or random.choice(T.T_PRED_FALLBACK)
+
+        def num(k, d):
+            try:
+                return max(0, int(float(data.get(k, d))))
+            except (TypeError, ValueError):
+                return d
+        up, down, flat = num("up", random.randint(20, 70)), num("down", random.randint(20, 60)), num("flat", random.randint(0, 20))
+        tot = up + down + flat or 1
+        up, down = round(up * 100 / tot), round(down * 100 / tot)
+        flat = max(0, 100 - up - down)
+        conf = min(5, max(1, num("confidence", random.randint(1, 5))))
+        detail = "\n".join([
+            f"【代码】{code}",
+            f"【公司名】{s['name']}",
+            f"【上涨】{up}%",
+            f"【下跌】{down}%",
+            f"【横盘】{flat}%",
+            f"【小丁的信心】{'★' * conf}{'☆' * (5 - conf)}",
+            "（天象所示，仅供参考）",
+        ])
+        res = await self._fold(event, [comment, detail], "天象预测", s["name"],
+                               preview=[clip(comment, 40), f"上涨 {up}%  下跌 {down}%  横盘 {flat}%"])
+        if res is not None:
+            yield res
+
     @filter.command("gshelp")
     async def cmd_help(self, event: AstrMessageEvent):
         """交易所说明"""
@@ -652,9 +720,11 @@ class DingStockPlugin(Star):
         text = [
             "天象交易所\n指令字母后面要带空格，股票代码是四位数，份数只写整数。",
             f"{p}ipo 公司名 主营业务\n申请上市。小丁可能驳回，驳回扣一点审核费；通过要交上市费，创始人白拿一些股份。"
-            f"每人同时只能当一家在市公司的创始人，每群最多 {self._int('max_active', 20)} 家同时在市。",
+            f"每人同时最多创办 {self._int('founder_max_active', 1)} 家在市公司，每群最多 {self._int('max_active', 20)} 家同时在市。",
             f"{p}buy 代码 份数\n按现价买入，收一点手续费。每支股票最多持有价值 {cap} 金币。别人买你创办的公司，你能拿分红。",
             f"{p}sell 代码 份数\n按现价卖出，全卖写 {p}sell 代码 全部。",
+            f"{p}pred 代码\n请小丁点评一支在市股票，顺便给个涨跌预测。纯属天象玄学，跟真实走势毫无关系。每次调一次模型，话费记给发起的人。\n"
+            f"同一支股票每人 {self._int('pred_window_minutes', 5)} 分钟内最多问 {self._int('pred_limit', 3)} 次。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几小时的走势。你买过的股票下面会多一行，写你持有几份、市值多少。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。破产和收购会在群里当场播报。",

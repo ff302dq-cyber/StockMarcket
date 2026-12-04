@@ -69,6 +69,12 @@
     "default": 20,
     "hint": ""
   },
+  "founder_max_active": {
+    "description": "每人同时最多创办几家在市公司",
+    "type": "int",
+    "default": 1,
+    "hint": "填 0 不限"
+  },
   "ipo_reject_pct": {
     "description": "上市驳回概率",
     "type": "int",
@@ -198,6 +204,18 @@
     "type": "int",
     "default": 30,
     "hint": "同一个人隔这么多秒才能再 look，冷却中直接不理"
+  },
+  "pred_limit": {
+    "description": "预测次数",
+    "type": "int",
+    "default": 3,
+    "hint": "同一个人对同一支股票，在下面这个时间窗里最多 *pred 几次，多了走小窗提示。填 0 不限"
+  },
+  "pred_window_minutes": {
+    "description": "预测时间窗",
+    "type": "float",
+    "default": 5,
+    "hint": "分钟"
   },
   "trend_hours": {
     "description": "走势显示几次",
