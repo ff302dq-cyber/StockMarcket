@@ -24,7 +24,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "1.6",
+    "1.8",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -351,7 +351,11 @@ class DingStockPlugin(Star):
         小丁那句话每支股票只生成一次，话费记给创始人（用的是ta上市时那条消息；bot 重启过就改用模板）"""
         line = None
         ipo_ev = self._ipo_events.pop(e["sid"], None)
-        if self.config.get("event_with_llm", True) and ipo_ev is not None:
+        if e.get("shock"):
+            # 股市震荡：只用模板，不调模型、不花钱
+            pool = T.T_SHOCK_BANKRUPT if e["kind"] == "bankrupt" else T.T_SHOCK_ACQUIRE
+            line = "【股市震荡】" + random.choice(pool).format(name=e["name"], buyer=e["buyer"])
+        elif self.config.get("event_with_llm", True) and ipo_ev is not None:
             if e["kind"] == "bankrupt":
                 line = await self.llm.text(ipo_ev, "stock_event", T.event_prompt(e))
                 line = clip(line, 90) if line else None
@@ -372,12 +376,31 @@ class DingStockPlugin(Star):
             label = "公司被收购"
             paid = "，".join(f"{n} 到账 {g}" for n, g in e["payouts"][:12]) or "没有股东"
             sys_line = f"【{e['code']} {e['name']} 被{e['buyer']}收购，每份 {self._money(e['price'])}，{paid}】"
-        text = f"{sys_line}\n{line}"
+        text = f"{line}\n{sys_line}" if e.get("shock") else f"{sys_line}\n{line}"
         if self.config.get("event_fold", False) and self._bot is not None:
             if await self._forward_raw(self._bot, e["gid"], f"{label}-【{e['name']}】", [text], [sys_line, line]):
                 return
         if e["umo"]:
             await self.context.send_message(e["umo"], MessageChain([Plain(text=text)]))
+
+    async def _shock(self, gid: str) -> None:
+        """股市震荡：有人 look 时按概率触发，随机挑一家直接破产或者被收购，免得席位一直被占满"""
+        if random.random() * 100 >= self._float("shock_pct", 10):
+            return
+        stocks = self.store.active(gid)
+        if not stocks or len(stocks) < self._int("shock_min_active", 5):
+            return
+        s = random.choice(stocks)
+        if random.random() * 100 < self._float("shock_acquire_pct", 40):
+            lo, hi = self._float("shock_premium_min", 1.2), self._float("shock_premium_max", 2.0)
+            price = float(s["price"]) * random.uniform(min(lo, hi), max(lo, hi))
+            e = self._finish(s["id"], "acquired", price)
+            e["buyer"] = random.choice(T.SHOCK_BUYERS)
+            self.store.end(s["id"], "acquired", e["buyer"])
+        else:
+            e = self._finish(s["id"], "bankrupt", float(s["price"]))
+        e["shock"] = True
+        await self._broadcast(e)
 
     # ========= 上市 =========
 
@@ -423,7 +446,7 @@ class DingStockPlugin(Star):
         until = float(self.store.kv_get(f"bkcd:{gid}:{uid}", "0") or 0)
         if until > time.time():
             left = int(until - time.time())
-            yield await self._f(event, f"上一家公司刚倒闭，星象说你还得缓 {left // 3600} 小时 {left % 3600 // 60} 分钟。")
+            yield await self._f(event, f"上一家公司刚倒闭，还得缓 {left // 3600} 小时 {left % 3600 // 60} 分钟才能再申请。")
             return
         if len(self.store.active(gid)) >= self._int("max_active", 20):
             yield await self._f(event, f"交易所的 {self._int('max_active', 20)} 个席位都满了，等有公司退市再来。")
@@ -586,6 +609,7 @@ class DingStockPlugin(Star):
             return  # 冷却中，不理
         self._look_cd[key] = time.time()
         await self._step(gid)
+        await self._shock(gid)
 
         stocks = self.store.active(gid)
         if not stocks:
@@ -663,7 +687,7 @@ class DingStockPlugin(Star):
         code = m.group(1)
         s = self.store.by_code(gid, code)
         if s is None or s["status"] != "active":
-            yield await self._f(event, f"{code} 不在市，星盘上没有这家公司了。")
+            yield await self._f(event, f"{code} 不在市，没有这家公司了。")
             return
         win = self._float("pred_window_minutes", 5) * 60
         limit = self._int("pred_limit", 3)
@@ -672,7 +696,7 @@ class DingStockPlugin(Star):
         log = [t for t in self._pred_log.get(key, []) if now - t < win]
         if limit > 0 and len(log) >= limit:
             wait = int(win - (now - log[0])) + 1
-            yield await self._f(event, f"{code} {s['name']} 你刚问过 {limit} 次了，星象没那么快变，{wait // 60} 分 {wait % 60} 秒后再来。")
+            yield await self._f(event, f"{code} {s['name']} 你刚问过 {limit} 次了，行情没那么快变，{wait // 60} 分 {wait % 60} 秒后再来。")
             self._pred_log[key] = log
             return
         log.append(now)
@@ -685,7 +709,7 @@ class DingStockPlugin(Star):
         data = await self.llm.json(event, "stock_pred",
                                    T.pred_prompt(code, s["name"], s["biz"], s["founder_name"],
                                                  self._money(price), vs, trend, mood)) or {}
-        comment = clip(data.get("comment"), 120) or random.choice(T.T_PRED_FALLBACK)
+        comment = clip(data.get("comment"), 140) or random.choice(T.T_PRED_FALLBACK)
 
         def num(k, d):
             try:
@@ -704,7 +728,7 @@ class DingStockPlugin(Star):
             f"【下跌】{down}%",
             f"【横盘】{flat}%",
             f"【小丁的信心】{'★' * conf}{'☆' * (5 - conf)}",
-            "（天象所示，仅供参考）",
+            "（小丁个人观点，仅供参考）",
         ])
         res = await self._fold(event, [comment, detail], "天象预测", s["name"],
                                preview=[clip(comment, 40), f"上涨 {up}%  下跌 {down}%  横盘 {flat}%"])
@@ -723,11 +747,12 @@ class DingStockPlugin(Star):
             f"每人同时最多创办 {self._int('founder_max_active', 1)} 家在市公司，每群最多 {self._int('max_active', 20)} 家同时在市。",
             f"{p}buy 代码 份数\n按现价买入，收一点手续费。每支股票最多持有价值 {cap} 金币。别人买你创办的公司，你能拿分红。",
             f"{p}sell 代码 份数\n按现价卖出，全卖写 {p}sell 代码 全部。",
-            f"{p}pred 代码\n请小丁点评一支在市股票，顺便给个涨跌预测。纯属天象玄学，跟真实走势毫无关系。每次调一次模型，话费记给发起的人。\n"
+            f"{p}pred 代码\n请小丁分析一支在市股票，给出下次刷新的涨跌概率和他的信心。每次调一次模型，话费记给发起的人。\n"
             f"同一支股票每人 {self._int('pred_window_minutes', 5)} 分钟内最多问 {self._int('pred_limit', 3)} 次。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几小时的走势。你买过的股票下面会多一行，写你持有几份、市值多少。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
-            "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。破产和收购会在群里当场播报。",
+            "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
+            "市场偶尔还会震荡，随机让某家公司突然倒闭或者被高价收购。破产和收购都会在群里当场播报。",
             "金币和辛辛拍卖行通用。",
         ]
         res = await self._fold(event, text, "交易所说明", "")

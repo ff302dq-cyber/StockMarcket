@@ -199,6 +199,36 @@
     "default": 6,
     "hint": "公司破产后，创始人隔这么多小时才能再申请上市"
   },
+  "shock_pct": {
+    "description": "股市震荡概率",
+    "type": "float",
+    "default": 10,
+    "hint": "百分比。每次有人 look 时按这个概率触发一次震荡，随机挑一家公司直接破产或者被收购，用预设文案播报，不扣话费"
+  },
+  "shock_min_active": {
+    "description": "震荡最少在市家数",
+    "type": "int",
+    "default": 5,
+    "hint": "在市公司少于这个数时不会震荡"
+  },
+  "shock_acquire_pct": {
+    "description": "震荡时被收购的比例",
+    "type": "float",
+    "default": 40,
+    "hint": "百分比。震荡挑中的公司有这么多概率是被收购，其余是破产"
+  },
+  "shock_premium_min": {
+    "description": "震荡收购溢价最低",
+    "type": "float",
+    "default": 1.2,
+    "hint": "震荡收购按现价乘这个倍数给股东套现"
+  },
+  "shock_premium_max": {
+    "description": "震荡收购溢价最高",
+    "type": "float",
+    "default": 2.0,
+    "hint": ""
+  },
   "look_cooldown_seconds": {
     "description": "look 冷却",
     "type": "int",
