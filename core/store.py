@@ -210,5 +210,30 @@ class StockStore:
             self._q("UPDATE holdings SET shares=?, cost=? WHERE stock_id=? AND uid=?",
                     (int(shares), int(cost), int(sid), str(uid)))
 
+    def players(self, group_id: str) -> dict[str, str]:
+        """这个群里玩过股市的人：开过公司的、现在持股的，再加上买过股票时记下的。返回 uid -> 名字"""
+        out: dict[str, str] = {}
+        with self._lock:
+            for r in self._db.execute("SELECT founder_uid, founder_name FROM stocks WHERE group_id=?", (str(group_id),)):
+                out[str(r[0])] = r[1] or str(r[0])
+            for r in self._db.execute(
+                    """SELECT h.uid, h.name FROM holdings h JOIN stocks s ON s.id=h.stock_id
+                       WHERE s.group_id=?""", (str(group_id),)):
+                out[str(r[0])] = r[1] or str(r[0])
+        try:
+            out.update(json.loads(self.kv_get(f"players:{group_id}", "{}") or "{}"))
+        except (ValueError, TypeError):
+            pass
+        return out
+
+    def remember_player(self, group_id: str, uid: str, name: str) -> None:
+        try:
+            d = json.loads(self.kv_get(f"players:{group_id}", "{}") or "{}")
+        except (ValueError, TypeError):
+            d = {}
+        if d.get(str(uid)) != name:
+            d[str(uid)] = name
+            self.kv_set(f"players:{group_id}", json.dumps(d, ensure_ascii=False))
+
     def clear_holdings(self, sid: int) -> None:
         self._q("DELETE FROM holdings WHERE stock_id=?", (int(sid),))

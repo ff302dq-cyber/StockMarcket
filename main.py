@@ -25,7 +25,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.4",
+    "3.5",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -435,9 +435,12 @@ class DingStockPlugin(Star):
         stocks = self.store.active(gid)
         if not stocks:
             return
-        kinds = ["bankrupt", "acquired", "surge", "crash"]
-        weights = [max(0.0, self._float(k, d)) for k, d in (
-            ("shock_w_bankrupt", 20), ("shock_w_acquire", 15), ("shock_w_surge", 35), ("shock_w_crash", 30))]
+        table = [("bankrupt", 20), ("acquired", 15), ("surge", 35), ("crash", 30),
+                 ("angel", 15), ("family", 15), ("scandal", 15), ("gossip", 15), ("praise", 15),
+                 ("policy_up", 15), ("policy_down", 15), ("dividend", 10), ("tax", 10)]
+        names = {"acquired": "shock_w_acquire"}
+        kinds = [k for k, _ in table]
+        weights = [max(0.0, self._float(names.get(k, f"shock_w_{k}"), d)) for k, d in table]
         if len(stocks) < self._int("shock_min_active", 5):
             weights[0] = weights[1] = 0  # 公司太少时不让人出局，只涨跌
         if sum(weights) <= 0:
@@ -446,11 +449,28 @@ class DingStockPlugin(Star):
         s = random.choice(stocks)
         price, ipo = float(s["price"]), float(s["ipo_price"])
         buyer = random.choice(T.SHOCK_BUYERS)
-        if kind in ("surge", "crash"):
-            if kind == "surge":
-                ch = random.uniform(self._float("shock_surge_min", 30), self._float("shock_surge_max", 100)) / 100
-            else:
-                ch = -random.uniform(self._float("shock_crash_min", 30), self._float("shock_crash_max", 60)) / 100
+        if kind in ("angel", "family", "dividend"):
+            await self._shock_money(gid, kind, s, stocks)
+            return
+        extra = ""
+        if kind == "tax":
+            lo, hi = sorted((self._int("shock_tax_min", 300), self._int("shock_tax_max", 3000)))
+            took = self.bank.take_up_to(s["founder_uid"], random.randint(lo, hi), s["founder_name"])
+            extra = f"【创始人【{s['founder_name']}】补缴税款和罚款 {took} 金币】"
+        moves = {  # 种类: (方向, 最低配置, 最低默认, 最高配置, 最高默认)
+            "surge": (1, "shock_surge_min", 30, "shock_surge_max", 100),
+            "crash": (-1, "shock_crash_min", 30, "shock_crash_max", 60),
+            "scandal": (-1, "shock_scandal_min", 10, "shock_scandal_max", 40),
+            "gossip": (random.choice((1, -1)), "shock_gossip_min", 10, "shock_gossip_max", 40),
+            "praise": (1, "shock_praise_min", 10, "shock_praise_max", 40),
+            "policy_up": (1, "shock_policy_min", 15, "shock_policy_max", 50),
+            "policy_down": (-1, "shock_policy_min", 15, "shock_policy_max", 50),
+            "tax": (-1, "shock_tax_drop_min", 5, "shock_tax_drop_max", 15),
+        }
+        if kind in moves:
+            sign, k1, d1, k2, d2 = moves[kind]
+            lo, hi = sorted((self._float(k1, d1), self._float(k2, d2)))
+            ch = sign * random.uniform(lo, hi) / 100
             new = max(0.01, price * (1 + ch))
             hist = self.store.hist(s) + [round(ch, 4)]
             cap_mult = self._float("acquire_mult", 5)
@@ -464,7 +484,7 @@ class DingStockPlugin(Star):
                 price = ipo * cap_mult
             else:
                 self.store.save_price(s["id"], new, hist, 0)
-                await self._broadcast_move(s, kind, ch, new, buyer)
+                await self._broadcast_move(s, kind, ch, new, buyer, extra)
                 return
         if kind == "acquired":
             if price == float(s["price"]):
@@ -478,20 +498,93 @@ class DingStockPlugin(Star):
         e["shock"] = True
         await self._broadcast(e)
 
-    async def _broadcast_move(self, s, kind: str, ch: float, price: float, buyer: str) -> None:
-        """突发大涨大跌：公司还在市，只播报一下"""
-        pool = T.T_SHOCK_SURGE if kind == "surge" else T.T_SHOCK_CRASH
-        line = "【突发事件】" + random.choice(pool).format(name=s["name"], buyer=buyer)
-        word = "暴涨" if kind == "surge" else "暴跌"
-        sys_line = f"【{s['code']} {s['name']} {word} {self._pct(ch)}，现价 {self._money(price)}】"
+    SHOCK_TITLES = {"surge": "大涨", "crash": "大跌", "scandal": "丑闻", "gossip": "绯闻", "praise": "美谈",
+                    "policy_up": "政策扶持", "policy_down": "政策收紧", "tax": "税务稽查",
+                    "angel": "天使投资", "family": "家里有人炒股", "dividend": "分红"}
+
+    def _shock_pool(self, kind: str, ch: float = 0.0) -> list[str]:
+        if kind == "gossip":
+            return T.T_SHOCK_GOSSIP_UP if ch >= 0 else T.T_SHOCK_GOSSIP_DOWN
+        return {"surge": T.T_SHOCK_SURGE, "crash": T.T_SHOCK_CRASH, "scandal": T.T_SHOCK_SCANDAL,
+                "praise": T.T_SHOCK_PRAISE, "policy_up": T.T_SHOCK_POLICY_UP, "policy_down": T.T_SHOCK_POLICY_DOWN,
+                "tax": T.T_SHOCK_TAX, "angel": T.T_SHOCK_ANGEL, "family": T.T_SHOCK_FAMILY,
+                "dividend": T.T_SHOCK_DIVIDEND}[kind]
+
+    async def _shock_say(self, s, kind: str, line: str, sys_line: str) -> None:
+        """突发事件播报：公司还在市，只发一条"""
         text = f"{line}\n{sys_line}"
         short = s["name"] if len(s["name"]) <= 6 else s["name"][:5] + "…"
-        title = f"突发事件-{'大涨' if kind == 'surge' else '大跌'}【{short}】"
+        title = f"突发事件-{self.SHOCK_TITLES.get(kind, '突发')}【{short}】"
         if self.config.get("event_fold", False) and self._bot is not None:
-            if await self._forward_raw(self._bot, s["group_id"], title, [text], [sys_line, line]):
+            if await self._forward_raw(self._bot, s["group_id"], title, [text], [sys_line.split(chr(10))[0], line]):
                 return
         if s["umo"]:
             await self.context.send_message(s["umo"], MessageChain([Plain(text=tidy(text))]))
+
+    async def _broadcast_move(self, s, kind: str, ch: float, price: float, buyer: str, extra: str = "") -> None:
+        """突发涨跌：公司还在市，只播报一下"""
+        line = "【突发事件】" + random.choice(self._shock_pool(kind, ch)).format(
+            name=s["name"], buyer=buyer, founder=s["founder_name"])
+        word = "暴涨" if kind == "surge" else "暴跌" if kind == "crash" else ("上涨" if ch >= 0 else "下跌")
+        sys_line = f"【{s['code']} {s['name']} {word} {abs(ch) * 100:.0f}%，现价 {self._money(price)}】"
+        if extra:
+            sys_line = f"{extra}\n{sys_line}"
+        await self._shock_say(s, kind, line, sys_line)
+
+    async def _shock_money(self, gid: str, kind: str, s, stocks) -> None:
+        """动钱不动股价的突发事件：天使投资、家里有人炒股、分红"""
+        if kind == "angel":
+            lo, hi = sorted((self._int("shock_angel_min", 500), self._int("shock_angel_max", 6000)))
+            amount = random.randint(lo, hi)
+            self.bank.add(s["founder_uid"], amount, s["founder_name"])
+            line = random.choice(T.T_SHOCK_ANGEL).format(name=s["name"], founder=s["founder_name"], amount=amount)
+            await self._shock_say(s, kind, "【突发事件】" + line, f"【创始人【{s['founder_name']}】收到 {amount} 金币】")
+            return
+        if kind == "dividend":
+            withh = [x for x in stocks if self.store.holders(x["id"])]
+            if not withh:
+                return
+            s = random.choice(withh)
+            holders = self.store.holders(s["id"])
+            lo, hi = sorted((self._int("shock_dividend_min", 200), self._int("shock_dividend_max", 2000)))
+            pot = random.randint(lo, hi)
+            total = sum(int(h["shares"]) for h in holders) or 1
+            parts = []
+            for h in holders:
+                got = max(1, int(pot * int(h["shares"]) / total))
+                self.bank.add(h["uid"], got, h["name"])
+                parts.append(f"【{h['name']}】{got}")
+            line = random.choice(T.T_SHOCK_DIVIDEND).format(name=s["name"], founder=s["founder_name"])
+            await self._shock_say(s, kind, "【突发事件】" + line,
+                                  f"【{s['code']} {s['name']} 分红，{len(holders)} 位股东按持股分得】\n" + "，".join(parts))
+            return
+        # 家里有人偷偷炒股：从玩过的人里挑，金币刚好是初始金额的当成没玩过，跳过
+        start = self._int("start_coins", 5000)
+        bots = set(self._list("bot_uids"))
+        cap = self._int("hold_cap", 20000)
+        lo, hi = sorted((self._int("shock_family_min", 1), self._int("shock_family_max", 3)))
+        people = [(u, n) for u, n in self.store.players(gid).items() if u not in bots]
+        random.shuffle(people)
+        for uid, name in people:
+            coins = self.bank.coins(uid, name)
+            if coins == start:
+                continue
+            for x in random.sample(list(stocks), len(stocks)):
+                price = float(x["price"])
+                held = self.store.holding(x["id"], uid)
+                held_n = int(held["shares"]) if held else 0
+                room = int(cap // price) - held_n if cap > 0 else hi
+                n = min(random.randint(max(1, lo), max(1, hi)), int(coins // max(price, 0.01)), room)
+                if n < 1:
+                    continue
+                cost = int(math.ceil(price * n))
+                if not self.bank.try_spend(uid, cost, name):
+                    continue
+                self.store.add_shares(x["id"], uid, name, n, cost)
+                line = random.choice(T.T_SHOCK_FAMILY).format(name=x["name"], who=name, n=n)
+                await self._shock_say(x, kind, "【突发事件】" + line,
+                                      f"【【{name}】被买入 {x['code']} {x['name']} {n} 份，每份 {self._money(price)}，扣了 {cost} 金币】")
+                return
 
     # ========= 上市 =========
 
@@ -642,6 +735,7 @@ class DingStockPlugin(Star):
             yield await self._f(event, f"买 {n} 份要 {cost + fee} 金币（含手续费 {fee}），你只有 {self.bank.coins(uid)}。")
             return
         self.store.add_shares(s["id"], uid, name, n, cost + fee)
+        self.store.remember_player(gid, uid, name)
         div = 0
         if uid != s["founder_uid"]:
             div = int(math.floor(cost * self._float("dividend_pct", 2) / 100))

@@ -265,6 +265,168 @@
     "default": 30,
     "hint": ""
   },
+  "shock_w_angel": {
+    "description": "突发事件 天使投资权重",
+    "type": "int",
+    "default": 15,
+    "hint": "给某家公司的创始人打一笔钱，股价不动"
+  },
+  "shock_w_family": {
+    "description": "突发事件 家里有人炒股权重",
+    "type": "int",
+    "default": 15,
+    "hint": "从这个群玩过股市的人里挑一个，强行替ta买几份股票、扣钱。金币刚好是初始金额的人当成没玩过，不挑"
+  },
+  "shock_w_scandal": {
+    "description": "突发事件 创始人丑闻权重",
+    "type": "int",
+    "default": 15,
+    "hint": "跌"
+  },
+  "shock_w_gossip": {
+    "description": "突发事件 创始人绯闻权重",
+    "type": "int",
+    "default": 15,
+    "hint": "一半涨一半跌"
+  },
+  "shock_w_praise": {
+    "description": "突发事件 创始人美谈权重",
+    "type": "int",
+    "default": 15,
+    "hint": "涨"
+  },
+  "shock_w_policy_up": {
+    "description": "突发事件 政策扶持权重",
+    "type": "int",
+    "default": 15,
+    "hint": "涨"
+  },
+  "shock_w_policy_down": {
+    "description": "突发事件 政策收紧权重",
+    "type": "int",
+    "default": 15,
+    "hint": "跌"
+  },
+  "shock_w_dividend": {
+    "description": "突发事件 分红权重",
+    "type": "int",
+    "default": 10,
+    "hint": "某家有股东的公司给全体股东按持股发一笔钱，股价不动"
+  },
+  "shock_w_tax": {
+    "description": "突发事件 税务稽查权重",
+    "type": "int",
+    "default": 10,
+    "hint": "扣创始人一笔钱，股价顺带跌一点"
+  },
+  "shock_angel_min": {
+    "description": "天使投资最少",
+    "type": "int",
+    "default": 500,
+    "hint": "金币"
+  },
+  "shock_angel_max": {
+    "description": "天使投资最多",
+    "type": "int",
+    "default": 6000,
+    "hint": "金币"
+  },
+  "shock_family_min": {
+    "description": "家里有人炒股最少买几份",
+    "type": "int",
+    "default": 1,
+    "hint": "份。钱不够或者会超过持仓上限就少买，一份都买不了就换人"
+  },
+  "shock_family_max": {
+    "description": "家里有人炒股最多买几份",
+    "type": "int",
+    "default": 3,
+    "hint": "份"
+  },
+  "shock_scandal_min": {
+    "description": "丑闻最少跌",
+    "type": "float",
+    "default": 10,
+    "hint": "百分比"
+  },
+  "shock_scandal_max": {
+    "description": "丑闻最多跌",
+    "type": "float",
+    "default": 40,
+    "hint": "百分比"
+  },
+  "shock_gossip_min": {
+    "description": "绯闻最少涨跌",
+    "type": "float",
+    "default": 10,
+    "hint": "百分比"
+  },
+  "shock_gossip_max": {
+    "description": "绯闻最多涨跌",
+    "type": "float",
+    "default": 40,
+    "hint": "百分比"
+  },
+  "shock_praise_min": {
+    "description": "美谈最少涨",
+    "type": "float",
+    "default": 10,
+    "hint": "百分比"
+  },
+  "shock_praise_max": {
+    "description": "美谈最多涨",
+    "type": "float",
+    "default": 40,
+    "hint": "百分比"
+  },
+  "shock_policy_min": {
+    "description": "政策最少涨跌",
+    "type": "float",
+    "default": 15,
+    "hint": "百分比。扶持和收紧共用"
+  },
+  "shock_policy_max": {
+    "description": "政策最多涨跌",
+    "type": "float",
+    "default": 50,
+    "hint": "百分比"
+  },
+  "shock_dividend_min": {
+    "description": "分红最少",
+    "type": "int",
+    "default": 200,
+    "hint": "金币，全体股东按持股分这一笔"
+  },
+  "shock_dividend_max": {
+    "description": "分红最多",
+    "type": "int",
+    "default": 2000,
+    "hint": "金币"
+  },
+  "shock_tax_min": {
+    "description": "税务稽查最少扣",
+    "type": "int",
+    "default": 300,
+    "hint": "金币，扣创始人的，不够就扣光"
+  },
+  "shock_tax_max": {
+    "description": "税务稽查最多扣",
+    "type": "int",
+    "default": 3000,
+    "hint": "金币"
+  },
+  "shock_tax_drop_min": {
+    "description": "税务稽查股价最少跌",
+    "type": "float",
+    "default": 5,
+    "hint": "百分比"
+  },
+  "shock_tax_drop_max": {
+    "description": "税务稽查股价最多跌",
+    "type": "float",
+    "default": 15,
+    "hint": "百分比"
+  },
   "shock_surge_min": {
     "description": "突发大涨最少",
     "type": "float",
