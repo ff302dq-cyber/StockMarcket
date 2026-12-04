@@ -14,7 +14,7 @@ from .core import texts as T
 from .core.bank import BankNotReady, XinBank
 from .core.llm import DingLLM, clip
 from .core.market import arrows, parse_tiers, roll_change
-from .core.store import StockStore, hour_now, today
+from .core.store import StockStore, today
 
 PRIVATE_TIP = "交易所只在群里开门，去群里发 {p}look 看行情吧。"
 NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里填好辛辛拍卖行数据库的路径。"
@@ -23,8 +23,8 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
 @register(
     "astrbot_plugin_ding_stock",
     "菌菌",
-    "丁公子天象交易所：群友自己写公司上市，股价每小时完全随机涨跌，金币和辛辛拍卖行通用",
-    "1.3",
+    "丁公子天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
+    "1.5",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -52,20 +52,33 @@ class DingStockPlugin(Star):
             self._ticker.cancel()
 
     async def _tick_loop(self):
-        """每个整点过几秒，把所有群的行情推一次，破产收购当场播报"""
+        """每 20 秒看一眼，哪个群到了刷新时间就推一次行情，破产收购当场播报"""
         while True:
             try:
-                now = time.time()
-                await asyncio.sleep(3600 - now % 3600 + 5)
+                await asyncio.sleep(20)
                 if not self.bank.ready():
                     continue
+                now = time.time()
                 for gid in self.store.active_groups():
-                    await self._step(gid)
+                    if self._next_tick(gid) <= now:
+                        await self._step(gid)
             except asyncio.CancelledError:
                 return
             except Exception as e:
-                logger.warning(f"[交易所] 整点行情出错: {e}")
+                logger.warning(f"[交易所] 行情刷新出错: {e}")
                 await asyncio.sleep(30)
+
+    def _gap(self) -> float:
+        """两次刷新之间隔多久，秒"""
+        lo, hi = self._float("tick_min_minutes", 3), self._float("tick_max_minutes", 8)
+        return max(30.0, random.uniform(min(lo, hi), max(lo, hi)) * 60)
+
+    def _next_tick(self, gid: str) -> float:
+        nxt = float(self.store.kv_get(f"next:{gid}", "0") or 0)
+        if nxt <= 0:
+            nxt = time.time() + self._gap()
+            self.store.kv_set(f"next:{gid}", nxt)
+        return nxt
 
     async def _step(self, gid: str) -> None:
         """推进行情，有破产收购就一支一条单独播报"""
@@ -273,34 +286,42 @@ class DingStockPlugin(Star):
     # ========= 行情推进 =========
 
     def _advance(self, gid: str) -> list[dict]:
-        """把每支股票错过的整点补算一遍。返回这次新发现的破产、收购"""
+        """全群一起刷新：每到一次刷新时间，每支在市股票各自随机涨跌一次。
+        错过的刷新（比如 bot 重启期间）一次补算完。返回这次新发现的破产、收购"""
+        now = time.time()
+        nxt = self._next_tick(gid)
+        if nxt > now:
+            return []
         tiers = parse_tiers(self._list("tick_tiers"))
-        extreme = self._float("extreme_pct", 3)
-        up, down = self._float("extreme_up_pct", 100), self._float("extreme_down_pct", 70)
+        extreme = self._float("extreme_pct", 1.5)
+        up, down = self._float("extreme_up_pct", 80), self._float("extreme_down_pct", 50)
         floor_pct = self._float("bankrupt_pct", 10) / 100
         cap_mult = self._float("acquire_mult", 4)
-        now = hour_now()
-        events = []
-        for s in self.store.active(gid):
-            last = int(s["last_hour"])
-            if last >= now:
-                continue
-            price, hist, ipo = float(s["price"]), self.store.hist(s), float(s["ipo_price"])
-            end = None
-            for h in range(last + 1, now + 1):
+        live = {s["id"]: {"price": float(s["price"]), "hist": self.store.hist(s),
+                          "ipo": float(s["ipo_price"]), "end": None} for s in self.store.active(gid)}
+        steps = 0
+        while nxt <= now and steps < 2000:
+            steps += 1
+            nxt += self._gap()
+            for st in live.values():
+                if st["end"]:
+                    continue
                 ch = roll_change(tiers, extreme, up, down)
-                price = max(0.01, price * (1 + ch))
-                hist.append(round(ch, 4))
-                if price <= ipo * floor_pct:
-                    end = "bankrupt"
-                    break
-                if cap_mult > 1 and price >= ipo * cap_mult:
-                    price = ipo * cap_mult
-                    end = "acquired"
-                    break
-            self.store.save_price(s["id"], price, hist, now)
-            if end:
-                events.append(self._finish(s["id"], end, price))
+                st["price"] = max(0.01, st["price"] * (1 + ch))
+                st["hist"].append(round(ch, 4))
+                if st["price"] <= st["ipo"] * floor_pct:
+                    st["end"] = "bankrupt"
+                elif cap_mult > 1 and st["price"] >= st["ipo"] * cap_mult:
+                    st["price"] = st["ipo"] * cap_mult
+                    st["end"] = "acquired"
+        if nxt <= now:
+            nxt = now + self._gap()
+        self.store.kv_set(f"next:{gid}", nxt)
+        events = []
+        for sid, st in live.items():
+            self.store.save_price(sid, st["price"], st["hist"], 0)
+            if st["end"]:
+                events.append(self._finish(sid, st["end"], st["price"]))
         return [e for e in events if e]
 
     def _finish(self, sid: int, kind: str, price: float) -> dict:
@@ -568,32 +589,56 @@ class DingStockPlugin(Star):
             yield self._r(event, f"交易所里一支股票都没有，发 {self._p()}ipo 公司名 主营业务 来当第一家吧。")
             return
         n_trend = self._int("trend_hours", 6)
-        mine = {h["stock_id"]: h for h in self.store.my_holdings(gid, uid)}
-        rows, lines = [], []
-        total_v = total_c = 0
+        left = max(0, int(self._next_tick(gid) - time.time()))
+        sep = "——————"
+        rows, blocks = [], []
         for s in stocks:
-            hist = self.store.hist(s)
             price = float(s["price"])
             vs = price / float(s["ipo_price"]) - 1
-            line = f"{s['code']} {s['name']} {self._money(price)} 较发行{self._pct(vs)} {arrows(hist, n_trend)}".rstrip()
-            rows.append((vs, line))
-            lines.append(line)
-            h = mine.get(s["id"])
-            if h is not None:
-                v = int(math.floor(int(h["shares"]) * price))
+            rows.append((vs, s))
+            trend = arrows(self.store.hist(s), n_trend) or "刚上市"
+            blocks.append("\n".join([
+                f"【代码】{s['code']}",
+                f"【公司名】{s['name']}",
+                f"【主营】{s['biz']}",
+                f"【创始人】{s['founder_name']}",
+                f"【现价】{self._money(price)}",
+                f"【较发行】{self._pct(vs)}",
+                f"【走势】{trend}",
+            ]))
+        # 每几支股票一个节点，第一个节点开头写离下次刷新还有多久
+        per = max(1, self._int("look_per_node", 5))
+        texts = [f"\n{sep}\n".join(blocks[i:i + per]) for i in range(0, len(blocks), per)]
+        texts[0] = f"【下次刷新】还有 {left // 60} 分 {left % 60} 秒\n{sep}\n" + texts[0]
+
+        mine = self.store.my_holdings(gid, uid)
+        who = self._name(event)
+        if mine:
+            total_v = total_c = 0
+            hb = []
+            for h in mine:
+                v = int(math.floor(int(h["shares"]) * float(h["price"])))
                 d = v - int(h["cost"])
                 total_v += v
                 total_c += int(h["cost"])
-                lines.append(f"  【{h['name']}】持有 {h['shares']} 份，市值 {v}，{'浮盈' if d >= 0 else '浮亏'} {abs(d)}")
+                hb.append("\n".join([
+                    f"【代码】{h['code']}",
+                    f"【公司名】{h['sname']}",
+                    f"【持有】{h['shares']} 份",
+                    f"【成本】{h['cost']}",
+                    f"【市值】{v}",
+                    f"【{'浮盈' if d >= 0 else '浮亏'}】{abs(d)}",
+                ]))
+            d = total_v - total_c
+            texts.append(f"【{who}的持仓】\n{sep}\n" + f"\n{sep}\n".join(hb)
+                         + f"\n{sep}\n【合计市值】{total_v}\n【合计{'浮盈' if d >= 0 else '浮亏'}】{abs(d)}")
+        else:
+            texts.append(f"【{who}的持仓】\n还没有入股任何公司。")
         best = max(rows, key=lambda r: r[0])
         worst = min(rows, key=lambda r: r[0])
-        texts = ["\n".join(lines)]
-        if mine:
-            d = total_v - total_c
-            texts[0] += f"\n【{self._name(event)}】合计市值 {total_v}，{'浮盈' if d >= 0 else '浮亏'} {abs(d)}"
-        preview = [f"领涨 {best[1].split(' 较发行')[0]} 较发行{self._pct(best[0])}"]
+        preview = [f"领涨 {best[1]['code']} {best[1]['name']} 较发行{self._pct(best[0])}"]
         if len(rows) > 1:
-            preview.append(f"垫底 {worst[1].split(' 较发行')[0]} 较发行{self._pct(worst[0])}")
+            preview.append(f"垫底 {worst[1]['code']} {worst[1]['name']} 较发行{self._pct(worst[0])}")
         res = await self._fold(event, texts, "天象行情", self._card(event), preview)
         if res is not None:
             yield res
@@ -611,7 +656,7 @@ class DingStockPlugin(Star):
             f"{p}buy 代码 份数\n按现价买入，收一点手续费。每支股票最多持有价值 {cap} 金币。别人买你创办的公司，你能拿分红。",
             f"{p}sell 代码 份数\n按现价卖出，全卖写 {p}sell 代码 全部。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几小时的走势。你买过的股票下面会多一行，写你持有几份、市值多少。",
-            "股价每个整点完全随机涨跌一次，不会通知，得有人 look 或者买卖才会发现。"
+            f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。破产和收购会在群里当场播报。",
             "金币和辛辛拍卖行通用。",
         ]

@@ -135,33 +135,45 @@
     "default": 5000,
     "hint": "每人每支股票，按现价算最多持有价值这么多金币。填 0 不限"
   },
+  "tick_min_minutes": {
+    "description": "刷新间隔最短",
+    "type": "float",
+    "default": 3,
+    "hint": "分钟。全场每隔一段随机时间刷新一次行情，间隔在最短和最长之间随机"
+  },
+  "tick_max_minutes": {
+    "description": "刷新间隔最长",
+    "type": "float",
+    "default": 8,
+    "hint": "分钟"
+  },
   "tick_tiers": {
-    "description": "每小时涨跌表",
+    "description": "每次刷新的涨跌表",
     "type": "list",
     "default": [
-      "65,0,8",
-      "22,10,30",
-      "10,30,60"
+      "70,0,5",
+      "22,5,15",
+      "8,15,30"
     ],
-    "hint": "每行：权重,最小涨跌%,最大涨跌%。每个整点每支股票各自抽一行，再在范围里随机，涨还是跌一半一半"
+    "hint": "每行：权重,最小涨跌%,最大涨跌%。每次刷新每支股票各自抽一行，再在范围里随机，涨还是跌一半一半"
   },
   "extreme_pct": {
     "description": "极端行情概率",
     "type": "float",
-    "default": 3,
+    "default": 1.5,
     "hint": "百分比。抽中的话直接翻倍或者暴雷，一半一半"
   },
   "extreme_up_pct": {
     "description": "极端行情涨幅",
     "type": "float",
-    "default": 100,
-    "hint": "百分比，100 就是翻倍"
+    "default": 80,
+    "hint": "百分比，80 就是一次涨八成"
   },
   "extreme_down_pct": {
     "description": "极端行情跌幅",
     "type": "float",
-    "default": 70,
-    "hint": "百分比，70 就是一小时跌掉七成"
+    "default": 50,
+    "hint": "百分比，50 就是一次跌一半"
   },
   "bankrupt_pct": {
     "description": "破产线",
@@ -188,10 +200,16 @@
     "hint": "同一个人隔这么多秒才能再 look，冷却中直接不理"
   },
   "trend_hours": {
-    "description": "走势显示几小时",
+    "description": "走势显示几次",
     "type": "int",
     "default": 6,
-    "hint": "look 时每支股票后面的箭头数"
+    "hint": "look 时【走势】那一栏显示最近几次刷新的涨跌箭头"
+  },
+  "look_per_node": {
+    "description": "look 每个节点放几支股票",
+    "type": "int",
+    "default": 5,
+    "hint": "行情按这个数分成几个节点，最后一个节点照旧是发起人的持仓"
   },
   "event_with_llm": {
     "description": "破产收购让小丁说话",
