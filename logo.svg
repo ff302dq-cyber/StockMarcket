@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- 底：圆角正五边形，丁火的暗紫色；里面是三根 K 线蜡烛，最高那根顶上是一点烛火星光 -->
+  <path d="M 256.0 30.0 L 482.4 194.5 L 395.9 460.5 L 116.1 460.5 L 29.6 194.5 Z" fill="#5B4570" stroke="#5B4570" stroke-width="44" stroke-linejoin="round"/>
+  <!-- 左：跌的一根，灰粉色 -->
+  <rect x="163" y="214" width="12" height="176" rx="6" fill="#D9AEBB"/>
+  <rect x="142" y="246" width="54" height="104" rx="12" fill="#D9AEBB"/>
+  <!-- 中：矮的一根 -->
+  <rect x="250" y="250" width="12" height="150" rx="6" fill="#FFFFFF"/>
+  <rect x="229" y="280" width="54" height="86" rx="12" fill="#FFFFFF"/>
+  <!-- 右：涨的一根，最高 -->
+  <rect x="337" y="178" width="12" height="206" rx="6" fill="#FFFFFF"/>
+  <rect x="316" y="196" width="54" height="150" rx="12" fill="#FFFFFF"/>
+  <!-- 烛火星光：四角星 -->
+  <path d="M 343 78 C 347 105 355 113 382 117 C 355 121 347 129 343 156 C 339 129 331 121 304 117 C 331 113 339 105 343 78 Z" fill="#F4C9A8"/>
+</svg>

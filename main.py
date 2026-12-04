@@ -1,0 +1,637 @@
+import asyncio
+import math
+import random
+import re
+import time
+from collections import OrderedDict
+
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.message_components import Plain, Reply
+from astrbot.api.star import Context, Star, register
+
+from .core import texts as T
+from .core.bank import BankNotReady, XinBank
+from .core.llm import DingLLM, clip
+from .core.market import arrows, parse_tiers, roll_change
+from .core.store import StockStore, hour_now, today
+
+PRIVATE_TIP = "交易所只在群里开门，去群里发 {p}look 看行情吧。"
+NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里填好辛辛拍卖行数据库的路径。"
+
+
+@register(
+    "astrbot_plugin_ding_stock",
+    "菌菌",
+    "丁公子天象交易所：群友自己写公司上市，股价每小时完全随机涨跌，金币和辛辛拍卖行通用",
+    "1.3",
+    "https://github.com/ff302dq-cyber/StockMarcket",
+)
+class DingStockPlugin(Star):
+    def __init__(self, context: Context, config: AstrBotConfig):
+        super().__init__(context)
+        self.config = config
+        self.store = StockStore()
+        self.bank = XinBank(str(self.config.get("xin_db_path", "") or ""), self._int("start_coins", 5000))
+        self.llm = DingLLM(context, self.config.get)
+        self._look_cd: dict[str, float] = {}
+        # 小丁发出去的合并转发：消息 id -> 里面的文字。群友引用它问小丁时，把内容塞给模型
+        self._sent: "OrderedDict[str, str]" = OrderedDict()
+        # 上市那条消息：破产收购时小丁说话的话费记给创始人，用的就是这个。bot 重启后就没了，改用模板
+        self._ipo_events: dict[int, AstrMessageEvent] = {}
+        self._bot = None
+        self._self_id = "0"
+        self._ticker = None
+        try:
+            self._ticker = asyncio.get_running_loop().create_task(self._tick_loop())
+        except RuntimeError:
+            pass
+
+    async def terminate(self):
+        if self._ticker:
+            self._ticker.cancel()
+
+    async def _tick_loop(self):
+        """每个整点过几秒，把所有群的行情推一次，破产收购当场播报"""
+        while True:
+            try:
+                now = time.time()
+                await asyncio.sleep(3600 - now % 3600 + 5)
+                if not self.bank.ready():
+                    continue
+                for gid in self.store.active_groups():
+                    await self._step(gid)
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                logger.warning(f"[交易所] 整点行情出错: {e}")
+                await asyncio.sleep(30)
+
+    async def _step(self, gid: str) -> None:
+        """推进行情，有破产收购就一支一条单独播报"""
+        for e in self._advance(gid):
+            try:
+                await self._broadcast(e)
+            except Exception as ex:
+                logger.warning(f"[交易所] 播报 {e['code']} 失败: {ex}")
+
+    # ========= 小工具 =========
+
+    def _int(self, key: str, default: int) -> int:
+        try:
+            return int(self.config.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def _float(self, key: str, default: float) -> float:
+        try:
+            return float(self.config.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def _list(self, key: str) -> list[str]:
+        return [str(x).strip() for x in (self.config.get(key, []) or []) if str(x).strip()]
+
+    def _p(self) -> str:
+        return str(self.config.get("cmd_prefix", "*") or "")
+
+    def _rand(self, lo_key: str, lo: int, hi_key: str, hi: int) -> int:
+        a, b = self._int(lo_key, lo), self._int(hi_key, hi)
+        return random.randint(min(a, b), max(a, b))
+
+    @staticmethod
+    def _hit(text: str, words) -> bool:
+        flat = re.sub(r"[\s\W_]+", "", str(text or "")).lower()
+        return any(k and re.sub(r"[\s\W_]+", "", str(k)).lower() in flat for k in words)
+
+    def _is_bot(self, event) -> bool:
+        uid = str(event.get_sender_id() or "")
+        return bool(uid) and uid in set(self._list("bot_uids"))
+
+    @staticmethod
+    def _name(event) -> str:
+        try:
+            return str(event.get_sender_name() or "").strip() or str(event.get_sender_id())
+        except Exception:
+            return str(event.get_sender_id())
+
+    @staticmethod
+    def _card(event) -> str:
+        """优先用群名片，没有再用昵称"""
+        try:
+            raw = getattr(event.message_obj, "raw_message", None)
+            sender = raw.get("sender", {}) if isinstance(raw, dict) else getattr(raw, "sender", {}) or {}
+            card = (sender.get("card") if isinstance(sender, dict) else getattr(sender, "card", "")) or ""
+            if str(card).strip():
+                return str(card).strip()
+        except Exception:
+            pass
+        return DingStockPlugin._name(event)
+
+    @staticmethod
+    def _args(event, cmd: str) -> str:
+        text = str(event.message_str or "").strip().lstrip("/*").strip()
+        if text.lower().startswith(cmd):
+            text = text[len(cmd):]
+        return text.strip()
+
+    @staticmethod
+    def _msg_id(event) -> str:
+        mid = str(getattr(event.message_obj, "message_id", "") or "").strip()
+        if not mid:
+            try:
+                ids = event.get_extra("combined_message_ids") or []
+                mid = str(ids[-1]) if ids else ""
+            except Exception:
+                mid = ""
+        return mid
+
+    @staticmethod
+    def _money(p: float) -> str:
+        return f"{p:.1f}"
+
+    @staticmethod
+    def _pct(x: float) -> str:
+        return f"{x * 100:+.0f}%"
+
+    # ========= 回复 =========
+
+    def _r(self, event, text: str):
+        """引用触发的那条消息回复"""
+        mid = self._msg_id(event)
+        if mid:
+            return event.chain_result([Reply(id=mid), Plain(text=text)])
+        return event.plain_result(text)
+
+    async def _f(self, event, text: str):
+        """失败提示：群里发起的发到小窗，私聊和小天干照旧原地回"""
+        gid = str(event.get_group_id() or "")
+        if not gid or not self.config.get("fail_to_private", True) or self._is_bot(event):
+            return self._r(event, text)
+        event.stop_event()
+        uid = str(event.get_sender_id() or "")
+        said = clip(str(event.message_str or "").strip(), 30)
+        msg = f"【交易所提示】你在群里发的“{said}”\n{text}" if said else f"【交易所提示】{text}"
+        ways = [{}] + ([{"group_id": int(gid)}] if gid.isdigit() else [])
+        for extra in ways:
+            try:
+                ret = await event.bot.call_action("send_private_msg", user_id=int(uid), message=msg, **extra)
+                if isinstance(ret, dict) and (ret.get("status") == "failed" or ret.get("retcode") not in (None, 0)):
+                    raise RuntimeError(str(ret))
+                return None
+            except Exception as e:
+                way = "临时会话" if extra else "好友私聊"
+                logger.warning(f"[交易所] 小窗用{way}发给 {uid} 失败: {e}")
+        if self.config.get("fail_private_fallback", False):
+            return self._r(event, text)
+        return None
+
+    async def _forward(self, event, head: str, texts: list[str], preview: list[str] | None = None) -> bool:
+        """发一条合并转发：卡片标题写 类型-【名字】，标题下露两行，点开是全文"""
+        self._self_id = str(event.get_self_id() or self._self_id)
+        return await self._forward_raw(event.bot, str(event.get_group_id() or ""), head, texts, preview,
+                                       uid=str(event.get_sender_id()))
+
+    async def _forward_raw(self, bot, gid: str, head: str, texts: list[str], preview: list[str] | None = None,
+                           uid: str = "") -> bool:
+        import astrbot.api.message_components as Comp
+
+        texts = [str(t) for t in texts if str(t).strip()]
+        if not texts or bot is None:
+            return False
+        self_id = self._self_id
+        name = str(self.config.get("fold_node_name", "丁") or "丁")
+        lines = [ln.strip() for ln in "\n".join(texts).split("\n") if ln.strip()]
+        pv = [str(x) for x in (preview or lines[:2]) if str(x).strip()][:2]
+        news = [{"text": clip(ln, 40)} for ln in pv] or [{"text": head}]
+
+        async def build(body: list[str]) -> dict:
+            nodes = [Comp.Node(uin=self_id, name=name, content=[Comp.Plain(text=t)]) for t in body]
+            payload = await Comp.Nodes(nodes=nodes).to_dict()
+            if gid:
+                payload["group_id"] = gid
+            else:
+                payload["user_id"] = uid
+            return payload
+
+        action = "send_group_forward_msg" if gid else "send_private_forward_msg"
+        api = getattr(bot, "api", bot)
+        tries = [(texts, {"source": head, "news": news, "prompt": head}),
+                 ([f"{head}\n{texts[0]}"] + texts[1:], {})]
+        for body, extra in tries:
+            try:
+                result = await api.call_action(action, **(await build(body)), **extra)
+                if isinstance(result, dict) and result.get("retcode") not in (None, 0, "0"):
+                    raise RuntimeError(str(result))
+                mid = ""
+                if isinstance(result, dict):
+                    data = result.get("data") if isinstance(result.get("data"), dict) else result
+                    mid = str(data.get("message_id", "") or "")
+                if mid:
+                    self._remember(mid, f"{head}\n" + "\n".join(texts))
+                return True
+            except Exception as e:
+                logger.warning(f"[交易所] 合并转发失败{'（带卡片样式）' if extra else ''}: {e}")
+        return False
+
+    def _remember(self, mid: str, text: str) -> None:
+        self._sent[str(mid)] = text
+        while len(self._sent) > 200:
+            self._sent.popitem(last=False)
+
+    async def _fold(self, event, texts: list[str], label: str, who: str = "", preview=None):
+        head = f"{label}-【{who}】" if who else label
+        if await self._forward(event, head, texts, preview):
+            return None
+        return self._r(event, "\n\n".join(t for t in texts if str(t).strip()))
+
+    async def _s(self, event, text: str, label: str, who: str = ""):
+        """成功的回复：太长就折叠，短的引用回复"""
+        gid = str(event.get_group_id() or "")
+        limit = self._int("fold_min_chars", 40)
+        if not gid or limit <= 0 or len(text) <= limit:
+            return self._r(event, text)
+        return await self._fold(event, [text], label, who or self._card(event))
+
+    # ========= 前置检查 =========
+
+    async def _gate(self, event):
+        """群里才能玩、小天干不能玩、金库要接好。不通过时返回要回的话"""
+        self._bot = getattr(event, "bot", None) or self._bot
+        try:
+            self._self_id = str(event.get_self_id() or self._self_id)
+        except Exception:
+            pass
+        if not event.get_group_id():
+            return self._r(event, PRIVATE_TIP.format(p=self._p()))
+        if self._is_bot(event):
+            return self._r(event, random.choice(T.T_BOT_REFUSE))
+        if not self.bank.ready():
+            return self._r(event, NO_BANK_TIP)
+        return None
+
+    # ========= 行情推进 =========
+
+    def _advance(self, gid: str) -> list[dict]:
+        """把每支股票错过的整点补算一遍。返回这次新发现的破产、收购"""
+        tiers = parse_tiers(self._list("tick_tiers"))
+        extreme = self._float("extreme_pct", 3)
+        up, down = self._float("extreme_up_pct", 100), self._float("extreme_down_pct", 70)
+        floor_pct = self._float("bankrupt_pct", 10) / 100
+        cap_mult = self._float("acquire_mult", 4)
+        now = hour_now()
+        events = []
+        for s in self.store.active(gid):
+            last = int(s["last_hour"])
+            if last >= now:
+                continue
+            price, hist, ipo = float(s["price"]), self.store.hist(s), float(s["ipo_price"])
+            end = None
+            for h in range(last + 1, now + 1):
+                ch = roll_change(tiers, extreme, up, down)
+                price = max(0.01, price * (1 + ch))
+                hist.append(round(ch, 4))
+                if price <= ipo * floor_pct:
+                    end = "bankrupt"
+                    break
+                if cap_mult > 1 and price >= ipo * cap_mult:
+                    price = ipo * cap_mult
+                    end = "acquired"
+                    break
+            self.store.save_price(s["id"], price, hist, now)
+            if end:
+                events.append(self._finish(s["id"], end, price))
+        return [e for e in events if e]
+
+    def _finish(self, sid: int, kind: str, price: float) -> dict:
+        s = self.store.stock(sid)
+        holders = self.store.holders(sid)
+        payouts = []
+        if kind == "acquired":
+            for h in holders:
+                got = int(math.floor(h["shares"] * price))
+                if got > 0:
+                    self.bank.add(h["uid"], got, h["name"])
+                payouts.append((h["name"], got))
+        else:
+            cd = self._float("bankrupt_cooldown_hours", 6) * 3600
+            if cd > 0:
+                self.store.kv_set(f"bkcd:{s['group_id']}:{s['founder_uid']}", time.time() + cd)
+        self.store.clear_holdings(sid)
+        buyer = random.choice(T.ACQUIRERS) if kind == "acquired" else ""  # 模型会重新编一个
+        self.store.end(sid, kind, buyer)
+        return {"kind": kind, "sid": int(sid), "gid": s["group_id"], "umo": s["umo"], "code": s["code"],
+                "name": s["name"], "biz": s["biz"], "founder": s["founder_name"], "founder_uid": s["founder_uid"],
+                "holders": len(holders), "payouts": payouts, "price": price, "buyer": buyer}
+
+    async def _broadcast(self, e: dict) -> None:
+        """破产、收购：每支股票单独一条播报，默认不折叠。
+        小丁那句话每支股票只生成一次，话费记给创始人（用的是ta上市时那条消息；bot 重启过就改用模板）"""
+        line = None
+        ipo_ev = self._ipo_events.pop(e["sid"], None)
+        if self.config.get("event_with_llm", True) and ipo_ev is not None:
+            if e["kind"] == "bankrupt":
+                line = await self.llm.text(ipo_ev, "stock_event", T.event_prompt(e))
+                line = clip(line, 90) if line else None
+            else:
+                data = await self.llm.json(ipo_ev, "stock_event", T.event_prompt(e)) or {}
+                line = clip(data.get("line"), 90) or None
+                buyer = clip(data.get("buyer"), 12).strip("“”【】")
+                if buyer:
+                    e["buyer"] = buyer
+                    self.store.end(e["sid"], "acquired", buyer)
+        if not line:
+            line = random.choice(T.T_BANKRUPT) if e["kind"] == "bankrupt" else random.choice(T.T_ACQUIRE).format(buyer=e["buyer"])
+        self.store.set_end_line(e["sid"], line)
+        if e["kind"] == "bankrupt":
+            label = "破产退市"
+            sys_line = f"【{e['code']} {e['name']} 破产退市，{e['holders']} 位股东的持股清零】"
+        else:
+            label = "公司被收购"
+            paid = "，".join(f"{n} 到账 {g}" for n, g in e["payouts"][:12]) or "没有股东"
+            sys_line = f"【{e['code']} {e['name']} 被{e['buyer']}收购，每份 {self._money(e['price'])}，{paid}】"
+        text = f"{sys_line}\n{line}"
+        if self.config.get("event_fold", False) and self._bot is not None:
+            if await self._forward_raw(self._bot, e["gid"], f"{label}-【{e['name']}】", [text], [sys_line, line]):
+                return
+        if e["umo"]:
+            await self.context.send_message(e["umo"], MessageChain([Plain(text=text)]))
+
+    # ========= 上市 =========
+
+    @filter.command("ipo")
+    async def cmd_ipo(self, event: AstrMessageEvent):
+        """上市：*ipo 公司名 主营业务"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+
+        parts = self._args(event, "ipo").split(maxsplit=1)
+        if len(parts) < 2:
+            yield await self._f(event, f"上市要写公司名和主营业务，中间空一格：{self._p()}ipo 庚记剃须刀 专为铁面将军打造")
+            return
+        cname, biz = parts[0].strip("“”【】"), parts[1].strip()
+        if len(cname) > self._int("name_max_len", 12):
+            yield await self._f(event, f"公司名太长了，{self._int('name_max_len', 12)} 个字以内。")
+            return
+        if len(biz) > self._int("biz_max_len", 30):
+            yield await self._f(event, f"主营业务太长了，{self._int('biz_max_len', 30)} 个字以内。")
+            return
+        full = cname + biz
+        if self._hit(full, T.DANGER_KEYWORDS):
+            yield await self._f(event, T.T_REJECT_DANGER)
+            return
+        if self._hit(full, T.INTIMATE_KEYWORDS):
+            yield await self._f(event, T.T_REJECT_INTIMATE)
+            return
+        if self._hit(full, self._list("banned_keywords")):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+
+        mine = self.store.founder_active(gid, uid)
+        if mine is not None:
+            yield await self._f(event, f"你已经是 {mine['code']} {mine['name']} 的创始人了，等这家公司退市再来。")
+            return
+        until = float(self.store.kv_get(f"bkcd:{gid}:{uid}", "0") or 0)
+        if until > time.time():
+            left = int(until - time.time())
+            yield await self._f(event, f"上一家公司刚倒闭，星象说你还得缓 {left // 3600} 小时 {left % 3600 // 60} 分钟。")
+            return
+        if len(self.store.active(gid)) >= self._int("max_active", 20):
+            yield await self._f(event, f"交易所的 {self._int('max_active', 20)} 个席位都满了，等有公司退市再来。")
+            return
+        day_key = f"ipo:{gid}:{today()}"
+        if int(self.store.kv_get(day_key, "0") or 0) >= self._int("daily_ipo_limit", 20):
+            yield await self._f(event, "今天上市的名额用完了，明天再来。")
+            return
+
+        fee = int(round(self._rand("ipo_fee_min", 800, "ipo_fee_max", 2000) / 10)) * 10
+        have = self.bank.coins(uid, name)
+        if have < fee:
+            yield await self._f(event, f"这次上市费要 {fee} 金币，你只有 {have}。")
+            return
+        lo, hi = self._float("ipo_price_min", 10), self._float("ipo_price_max", 100)
+        price = round(random.uniform(min(lo, hi), max(lo, hi)), 1)
+        reject = random.randint(1, 100) <= self._int("ipo_reject_pct", 30)
+
+        accept, comment = (not reject), None
+        data = await self.llm.json(event, "stock_ipo", T.ipo_prompt(name, cname, biz, fee, price, reject))
+        if data is not None:
+            if data.get("accept") is False:
+                accept = False
+            comment = clip(data.get("comment"), 90) or None
+
+        if not accept:
+            took = self.bank.take_up_to(uid, self._rand("reject_fee_min", 100, "reject_fee_max", 300), name)
+            text = (comment or random.choice(T.T_REJECT_FALLBACK)) + f"\n【驳回，扣审核费 {took} 金币】"
+            yield await self._s(event, text, "上市驳回")
+            return
+
+        if not self.bank.try_spend(uid, fee, name):
+            yield await self._f(event, f"这次上市费要 {fee} 金币，你的钱不够了。")
+            return
+        used = self.store.used_codes(gid)
+        free = [c for c in range(1000, 10000) if str(c) not in used] or list(range(1000, 10000))
+        code = str(random.choice(free))
+        sid = self.store.create(group_id=gid, code=code, name=cname, biz=biz,
+                                founder_uid=uid, founder_name=name, price=price, umo=event.unified_msg_origin)
+        self._ipo_events[sid] = event
+        gift = max(1, int(round(fee * self._int("founder_share_pct", 50) / 100 / price)))
+        self.store.add_shares(sid, uid, name, gift, 0)
+        self.store.kv_incr(day_key)
+        comment = comment or random.choice(T.T_IPO_FALLBACK)
+        text = (f"{code} {cname} 上市\n主营：{biz}\n{comment}\n"
+                f"【发行价 {self._money(price)}，上市费 {fee}，创始人【{name}】获赠 {gift} 份】\n"
+                f"买入发 {self._p()}buy {code} 份数")
+        res = await self._fold(event, [text], "上市结果", self._card(event),
+                               preview=[f"{code} {cname} 上市，发行价 {self._money(price)}", clip(comment, 40)])
+        if res is not None:
+            yield res
+
+    # ========= 买卖 =========
+
+    def _trade_args(self, event, cmd: str):
+        m = re.fullmatch(r"(\d{4})\s+(\d+|全部|all)", self._args(event, cmd), flags=re.I)
+        if not m:
+            return None, None
+        n = m.group(2)
+        return m.group(1), (-1 if n in ("全部", "all", "ALL", "All") else int(n))
+
+    @filter.command("buy")
+    async def cmd_buy(self, event: AstrMessageEvent):
+        """买入：*buy 代码 份数"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        code, n = self._trade_args(event, "buy")
+        if code is None or n == -1 or n <= 0:
+            yield await self._f(event, f"买入写成 {self._p()}buy 四位代码 份数，比如 {self._p()}buy 1234 10，份数只写整数。")
+            return
+        s = self.store.by_code(gid, code)
+        if s is None:
+            yield await self._f(event, f"没有 {code} 这支股票，发 {self._p()}look 看看在市的。")
+            return
+        if s["status"] != "active":
+            yield await self._f(event, f"{code} {s['name']} 已经退市了。")
+            return
+        price = float(s["price"])
+        cost = int(math.ceil(price * n))
+        fee = max(1, int(math.ceil(cost * self._float("trade_fee_pct", 2) / 100)))
+        held = self.store.holding(s["id"], uid)
+        held_n = int(held["shares"]) if held else 0
+        cap = self._int("hold_cap", 5000)
+        if cap > 0 and (held_n + n) * price > cap:
+            room = max(0, int(cap // price) - held_n)
+            yield await self._f(event, f"每支股票最多持有价值 {cap} 金币，按现价 {self._money(price)}，你最多还能买 {room} 份。")
+            return
+        if not self.bank.try_spend(uid, cost + fee, name):
+            yield await self._f(event, f"买 {n} 份要 {cost + fee} 金币（含手续费 {fee}），你只有 {self.bank.coins(uid)}。")
+            return
+        self.store.add_shares(s["id"], uid, name, n, cost + fee)
+        div = 0
+        if uid != s["founder_uid"]:
+            div = int(math.floor(cost * self._float("dividend_pct", 2) / 100))
+            if div > 0:
+                self.bank.add(s["founder_uid"], div, s["founder_name"])
+        text = f"买入 {code} {s['name']} {n} 份，每份 {self._money(price)}，花 {cost + fee}（手续费 {fee}）"
+        yield await self._s(event, text, "买入结果")
+
+    @filter.command("sell")
+    async def cmd_sell(self, event: AstrMessageEvent):
+        """卖出：*sell 代码 份数（份数可以写“全部”）"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        code, n = self._trade_args(event, "sell")
+        if code is None or n == 0:
+            yield await self._f(event, f"卖出写成 {self._p()}sell 四位代码 份数，比如 {self._p()}sell 1234 10，全卖写 {self._p()}sell 1234 全部。")
+            return
+        s = self.store.by_code(gid, code)
+        if s is None or s["status"] != "active":
+            yield await self._f(event, f"{code} 不在市了，手上的持股已经跟着结算掉了。")
+            return
+        held = self.store.holding(s["id"], uid)
+        held_n = int(held["shares"]) if held else 0
+        if held_n <= 0:
+            yield await self._f(event, f"你没有 {code} {s['name']} 的股份。")
+            return
+        if n == -1:
+            n = held_n
+        if n > held_n:
+            yield await self._f(event, f"你只有 {held_n} 份 {code} {s['name']}。")
+            return
+        price = float(s["price"])
+        gross = int(math.floor(price * n))
+        fee = min(gross, max(1, int(math.ceil(gross * self._float("trade_fee_pct", 2) / 100)))) if gross else 0
+        part_cost = int(round(int(held["cost"]) * n / held_n))
+        self.store.set_holding(s["id"], uid, held_n - n, int(held["cost"]) - part_cost)
+        got = gross - fee
+        if got > 0:
+            self.bank.add(uid, got, name)
+        pnl = got - part_cost
+        tag = f"赚 {pnl}" if pnl >= 0 else f"亏 {-pnl}"
+        text = f"卖出 {code} {s['name']} {n} 份，每份 {self._money(price)}，到手 {got}，这笔{tag}"
+        yield await self._s(event, text, "卖出结果")
+
+    # ========= 看行情 =========
+
+    @filter.command("look")
+    async def cmd_look(self, event: AstrMessageEvent):
+        """看全群股票的行情和自己的持仓"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid = str(event.get_group_id()), str(event.get_sender_id())
+        cd = self._int("look_cooldown_seconds", 30)
+        key = f"{gid}:{uid}"
+        if cd > 0 and time.time() - self._look_cd.get(key, 0) < cd:
+            return  # 冷却中，不理
+        self._look_cd[key] = time.time()
+        await self._step(gid)
+
+        stocks = self.store.active(gid)
+        if not stocks:
+            yield self._r(event, f"交易所里一支股票都没有，发 {self._p()}ipo 公司名 主营业务 来当第一家吧。")
+            return
+        n_trend = self._int("trend_hours", 6)
+        mine = {h["stock_id"]: h for h in self.store.my_holdings(gid, uid)}
+        rows, lines = [], []
+        total_v = total_c = 0
+        for s in stocks:
+            hist = self.store.hist(s)
+            price = float(s["price"])
+            vs = price / float(s["ipo_price"]) - 1
+            line = f"{s['code']} {s['name']} {self._money(price)} 较发行{self._pct(vs)} {arrows(hist, n_trend)}".rstrip()
+            rows.append((vs, line))
+            lines.append(line)
+            h = mine.get(s["id"])
+            if h is not None:
+                v = int(math.floor(int(h["shares"]) * price))
+                d = v - int(h["cost"])
+                total_v += v
+                total_c += int(h["cost"])
+                lines.append(f"  【{h['name']}】持有 {h['shares']} 份，市值 {v}，{'浮盈' if d >= 0 else '浮亏'} {abs(d)}")
+        best = max(rows, key=lambda r: r[0])
+        worst = min(rows, key=lambda r: r[0])
+        texts = ["\n".join(lines)]
+        if mine:
+            d = total_v - total_c
+            texts[0] += f"\n【{self._name(event)}】合计市值 {total_v}，{'浮盈' if d >= 0 else '浮亏'} {abs(d)}"
+        preview = [f"领涨 {best[1].split(' 较发行')[0]} 较发行{self._pct(best[0])}"]
+        if len(rows) > 1:
+            preview.append(f"垫底 {worst[1].split(' 较发行')[0]} 较发行{self._pct(worst[0])}")
+        res = await self._fold(event, texts, "天象行情", self._card(event), preview)
+        if res is not None:
+            yield res
+
+    @filter.command("gshelp")
+    async def cmd_help(self, event: AstrMessageEvent):
+        """交易所说明"""
+        event.stop_event()
+        p = self._p()
+        cap = self._int("hold_cap", 5000)
+        text = [
+            "丁公子天象交易所\n指令字母后面要带空格，股票代码是四位数，份数只写整数。",
+            f"{p}ipo 公司名 主营业务\n申请上市。小丁可能驳回，驳回扣一点审核费；通过要交上市费，创始人白拿一些股份。"
+            f"每人同时只能当一家在市公司的创始人，每群最多 {self._int('max_active', 20)} 家同时在市。",
+            f"{p}buy 代码 份数\n按现价买入，收一点手续费。每支股票最多持有价值 {cap} 金币。别人买你创办的公司，你能拿分红。",
+            f"{p}sell 代码 份数\n按现价卖出，全卖写 {p}sell 代码 全部。",
+            f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几小时的走势。你买过的股票下面会多一行，写你持有几份、市值多少。",
+            "股价每个整点完全随机涨跌一次，不会通知，得有人 look 或者买卖才会发现。"
+            "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。破产和收购会在群里当场播报。",
+            "金币和辛辛拍卖行通用。",
+        ]
+        res = await self._fold(event, text, "交易所说明", "")
+        if res is not None:
+            yield res
+
+    # ========= 引用行情问小丁 =========
+
+    @filter.on_llm_request()
+    async def inject_quoted(self, event: AstrMessageEvent, req):
+        """群友引用小丁发的折叠消息来问话时，模型看不到合并转发里的内容，这里把内容补进去"""
+        try:
+            chain = getattr(event.message_obj, "message", []) or []
+            for seg in chain:
+                if type(seg).__name__ != "Reply":
+                    continue
+                text = self._sent.get(str(getattr(seg, "id", "") or ""))
+                if text:
+                    req.prompt = f"{req.prompt}\n\n（对方引用的是你之前发的这条交易所消息：\n{text}\n）"
+                    return
+        except Exception as e:
+            logger.debug(f"[交易所] 补充引用内容失败: {e}")

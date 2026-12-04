@@ -1,0 +1,244 @@
+{
+  "xin_db_path": {
+    "description": "辛辛拍卖行数据库的路径",
+    "type": "string",
+    "default": "",
+    "hint": "必填。金币跟辛辛拍卖行通用，这里填辛辛那个 AstrBot 的 data/plugin_data/astrbot_plugin_xin_auction/auction.db 的完整路径。没填的话交易所不营业"
+  },
+  "start_coins": {
+    "description": "新人初始金币",
+    "type": "int",
+    "default": 5000,
+    "hint": "要跟辛辛拍卖行的【新人初始金币】填成一样。群友第一次来交易所、还没在辛辛那里开过户时用"
+  },
+  "provider_id": {
+    "description": "调用模型用的 Provider",
+    "type": "string",
+    "hint": "留空跟随当前会话模型",
+    "_special": "select_provider",
+    "default": ""
+  },
+  "cmd_prefix": {
+    "description": "指令前缀",
+    "type": "string",
+    "default": "*",
+    "hint": "提示语里写的指令前缀，跟小丁的唤醒词保持一致"
+  },
+  "bot_uids": {
+    "description": "其他 bot 的 QQ 号",
+    "type": "list",
+    "default": [],
+    "hint": "小天干们的 QQ 号，填进来的不能炒股"
+  },
+  "banned_words": {
+    "description": "禁用词表",
+    "type": "list",
+    "default": [
+      "不是……而是……",
+      "极其",
+      "极",
+      "稳稳地",
+      "精准地"
+    ],
+    "hint": "写进提示词，让模型避开。带省略号的是句式，单字词指作程度副词的用法"
+  },
+  "banned_keywords": {
+    "description": "上市违禁词",
+    "type": "list",
+    "default": [
+      "淫",
+      "寅荡",
+      "寅秽",
+      "涩涩",
+      "瑟瑟",
+      "ghs",
+      "搞黄色",
+      "黄色废料"
+    ],
+    "hint": "公司名和主营业务里出现这些词直接拒，不调模型。会先去掉空格标点再比。贴身衣物、器官毒品这类写死在代码里，不用填"
+  },
+  "max_active": {
+    "description": "每群同时在市的股票上限",
+    "type": "int",
+    "default": 20,
+    "hint": "满了就不收新股，等有公司退市腾出位置"
+  },
+  "daily_ipo_limit": {
+    "description": "每群每天最多上市几支",
+    "type": "int",
+    "default": 20,
+    "hint": ""
+  },
+  "ipo_reject_pct": {
+    "description": "上市驳回概率",
+    "type": "int",
+    "default": 30,
+    "hint": "百分比。程序先摇，摇中了小丁只负责编理由。内容违规的另外会被驳回"
+  },
+  "reject_fee_min": {
+    "description": "驳回审核费最低",
+    "type": "int",
+    "default": 100,
+    "hint": "被驳回时随机扣这么多，钱不够就扣光"
+  },
+  "reject_fee_max": {
+    "description": "驳回审核费最高",
+    "type": "int",
+    "default": 300,
+    "hint": ""
+  },
+  "ipo_fee_min": {
+    "description": "上市费最低",
+    "type": "int",
+    "default": 800,
+    "hint": "通过上市时随机收这么多，小丁会理直气壮地解释为什么是这个数"
+  },
+  "ipo_fee_max": {
+    "description": "上市费最高",
+    "type": "int",
+    "default": 2000,
+    "hint": ""
+  },
+  "ipo_price_min": {
+    "description": "发行价最低",
+    "type": "float",
+    "default": 10,
+    "hint": "每份股票的发行价在这个范围里随机"
+  },
+  "ipo_price_max": {
+    "description": "发行价最高",
+    "type": "float",
+    "default": 100,
+    "hint": ""
+  },
+  "founder_share_pct": {
+    "description": "创始人赠股",
+    "type": "int",
+    "default": 50,
+    "hint": "创始人白拿的股份，按发行价算值上市费的这么多百分比"
+  },
+  "dividend_pct": {
+    "description": "创始人分红",
+    "type": "int",
+    "default": 2,
+    "hint": "别人每买一次，创始人拿买入金额的这么多百分比，交易所出钱"
+  },
+  "trade_fee_pct": {
+    "description": "买卖手续费",
+    "type": "float",
+    "default": 2,
+    "hint": "百分比，最少收 1 金币"
+  },
+  "hold_cap": {
+    "description": "单支持仓上限",
+    "type": "int",
+    "default": 5000,
+    "hint": "每人每支股票，按现价算最多持有价值这么多金币。填 0 不限"
+  },
+  "tick_tiers": {
+    "description": "每小时涨跌表",
+    "type": "list",
+    "default": [
+      "65,0,8",
+      "22,10,30",
+      "10,30,60"
+    ],
+    "hint": "每行：权重,最小涨跌%,最大涨跌%。每个整点每支股票各自抽一行，再在范围里随机，涨还是跌一半一半"
+  },
+  "extreme_pct": {
+    "description": "极端行情概率",
+    "type": "float",
+    "default": 3,
+    "hint": "百分比。抽中的话直接翻倍或者暴雷，一半一半"
+  },
+  "extreme_up_pct": {
+    "description": "极端行情涨幅",
+    "type": "float",
+    "default": 100,
+    "hint": "百分比，100 就是翻倍"
+  },
+  "extreme_down_pct": {
+    "description": "极端行情跌幅",
+    "type": "float",
+    "default": 70,
+    "hint": "百分比，70 就是一小时跌掉七成"
+  },
+  "bankrupt_pct": {
+    "description": "破产线",
+    "type": "float",
+    "default": 10,
+    "hint": "股价跌到发行价的这么多百分比以下就破产退市，持股清零"
+  },
+  "acquire_mult": {
+    "description": "收购线",
+    "type": "float",
+    "default": 4,
+    "hint": "股价涨到发行价的这么多倍就被整个收购，股东按这个价套现，公司退市。填 0 不封顶"
+  },
+  "bankrupt_cooldown_hours": {
+    "description": "破产冷却",
+    "type": "float",
+    "default": 6,
+    "hint": "公司破产后，创始人隔这么多小时才能再申请上市"
+  },
+  "look_cooldown_seconds": {
+    "description": "look 冷却",
+    "type": "int",
+    "default": 30,
+    "hint": "同一个人隔这么多秒才能再 look，冷却中直接不理"
+  },
+  "trend_hours": {
+    "description": "走势显示几小时",
+    "type": "int",
+    "default": 6,
+    "hint": "look 时每支股票后面的箭头数"
+  },
+  "event_with_llm": {
+    "description": "破产收购让小丁说话",
+    "type": "bool",
+    "default": true,
+    "hint": "破产或收购时小丁写一句讣告或收购理由，每支股票只写一次，话费记给创始人。bot 在那家公司上市后重启过的话，没法记给创始人，就改用模板。关掉全用模板"
+  },
+  "event_fold": {
+    "description": "破产收购播报折叠",
+    "type": "bool",
+    "default": false,
+    "hint": "默认直接发在群里不折叠；打开就折叠成合并转发，卡片标题写“破产退市-【公司名】”"
+  },
+  "name_max_len": {
+    "description": "公司名最长",
+    "type": "int",
+    "default": 12,
+    "hint": ""
+  },
+  "biz_max_len": {
+    "description": "主营业务最长",
+    "type": "int",
+    "default": 30,
+    "hint": ""
+  },
+  "fold_min_chars": {
+    "description": "超过几个字就折叠",
+    "type": "int",
+    "default": 40,
+    "hint": "群里的回复超过这么多字，就折叠成合并转发。填 0 不折叠"
+  },
+  "fold_node_name": {
+    "description": "折叠消息的节点名",
+    "type": "string",
+    "default": "丁",
+    "hint": ""
+  },
+  "fail_to_private": {
+    "description": "失败提示发小窗",
+    "type": "bool",
+    "default": true,
+    "hint": "钱不够、格式写错、席位满了这类失败提示私聊发给本人，群里只发成功的结果"
+  },
+  "fail_private_fallback": {
+    "description": "小窗发不出去时退回群里",
+    "type": "bool",
+    "default": false,
+    "hint": "关着就直接不说话，开着就退回群里引用回复"
+  }
+}
