@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import random
 import re
@@ -24,7 +25,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.0",
+    "3.1",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -624,6 +625,10 @@ class DingStockPlugin(Star):
         fee = max(1, int(math.ceil(cost * self._float("trade_fee_pct", 1) / 100)))
         held = self.store.holding(s["id"], uid)
         held_n = int(held["shares"]) if held else 0
+        left = self._za_locked(s["id"], uid)
+        if left > 0:
+            yield await self._f(event, f"你刚给 {code} {s['name']} 砸过钱，这支股票还锁着，{self._mins(left)}后才能交易。")
+            return
         cap = self._int("hold_cap", 20000)
         if cap > 0 and (held_n + n) * price > cap:
             room = max(0, int(cap // price) - held_n)
@@ -669,9 +674,9 @@ class DingStockPlugin(Star):
         if n > held_n:
             yield await self._f(event, f"你只有 {held_n} 份 {code} {s['name']}。")
             return
-        left = float(self.store.kv_get(f"zalock:{s['id']}:{uid}", "0") or 0) - time.time()
+        left = self._za_locked(s["id"], uid)
         if left > 0:
-            yield await self._f(event, f"你给 {code} {s['name']} 砸过钱，这支股票还锁着，{self._mins(left)}后才能卖。")
+            yield await self._f(event, f"你刚给 {code} {s['name']} 砸过钱，这支股票还锁着，{self._mins(left)}后才能交易。")
             return
         price = float(s["price"])
         gross = int(math.floor(price * n))
@@ -1018,29 +1023,53 @@ class DingStockPlugin(Star):
         for sid, end, new in ends:
             await self._broadcast(self._finish(sid, end, new))
 
-    def _za_roll(self) -> float:
-        """砸钱的涨跌：先掷翻车，没翻车就按档位表抽，档位按最高涨幅的百分比写，最高涨幅从配置读"""
+    @staticmethod
+    def _pair(text, default: tuple[float, float]) -> tuple[float, float]:
+        try:
+            lo, hi = [float(x) for x in str(text).replace("，", ",").split(",")[:2]]
+            return (min(lo, hi), max(lo, hi)) if lo >= 0 else default
+        except ValueError:
+            return default
+
+    def _za_roll(self, amount: int) -> float:
+        """砸钱的涨跌（彩票制）：金额决定抽中大档的概率，不决定能不能抽中。
+        先掷翻车；没翻车就按档位表抽：每档在砸满参考金额时的概率写在表里，砸得少按比例缩小，剩下的落进保底档。
+        档位的涨幅都按“砸钱最高涨幅”的百分比写，最高涨幅从配置读"""
         if random.random() * 100 < self._float("za_backfire_pct", 10):
-            down = max(1.0, abs(self._float("za_max_down_pct", 10)))
-            return -random.uniform(1, down) / 100
+            lo, hi = sorted((abs(self._float("za_min_down_pct", 10)), abs(self._float("za_max_down_pct", 30))))
+            return -max(1.0, random.uniform(lo, hi)) / 100
         top = max(1.0, self._float("za_max_up_pct", 500))
-        tiers = []
-        for line in self._list("za_tiers") or ["40,0,10", "30,10,30", "20,30,60", "10,60,100"]:
+        r = min(1.0, amount / max(1.0, self._float("za_ref_amount", 20000)))
+        roll = random.random() * 100
+        for line in self._list("za_tiers") or ["30,10,30", "25,30,60", "15,60,100"]:
             try:
                 w, lo, hi = [float(x) for x in str(line).replace("，", ",").split(",")[:3]]
             except ValueError:
                 continue
-            if w > 0 and 0 <= lo <= hi:
-                tiers.append((w, lo, hi))
-        tiers = tiers or [(1, 0, 100)]
-        _, lo, hi = random.choices(tiers, weights=[t[0] for t in tiers])[0]
+            if w <= 0 or not 0 <= lo <= hi:
+                continue
+            roll -= w * r
+            if roll < 0:
+                return max(1.0, top * random.uniform(lo, hi) / 100) / 100
+        lo, hi = self._pair(self.config.get("za_floor_tier", "4,10"), (4.0, 10.0))
         return max(1.0, top * random.uniform(lo, hi) / 100) / 100
 
-    def _za_lock_minutes(self, amount: int) -> float:
-        """砸得越多锁得越久，卡在最短和最长之间"""
-        per = self._float("za_lock_per_100", 3)
-        lo, hi = self._float("za_lock_min_minutes", 5), self._float("za_lock_max_minutes", 180)
-        return max(min(lo, hi), min(max(lo, hi), amount / 100 * per))
+    def _za_fatigue(self, sid) -> tuple[float, str]:
+        """市场疲劳：同一支股票一段时间内被砸的次数越多（不管谁砸），效果越弱，第 n 次只剩 1/n。返回 (倍数, 键)"""
+        mins = self._float("za_fatigue_minutes", 30)
+        key = f"zalog:{sid}"
+        now = time.time()
+        try:
+            log = [float(t) for t in json.loads(self.store.kv_get(key, "[]") or "[]") if now - float(t) < mins * 60]
+        except (ValueError, TypeError):
+            log = []
+        log.append(now)
+        self.store.kv_set(key, json.dumps(log))
+        return (1 / len(log) if mins > 0 else 1.0), key
+
+    def _za_locked(self, sid, uid: str) -> float:
+        """砸钱以后这支股票还要锁多少秒（不能买也不能卖）"""
+        return float(self.store.kv_get(f"zalock:{sid}:{uid}", "0") or 0) - time.time()
 
     @staticmethod
     def _mins(sec: float) -> str:
@@ -1052,8 +1081,8 @@ class DingStockPlugin(Star):
 
     @filter.command("cmtza")
     async def cmd_cmtza(self, event: AstrMessageEvent):
-        """砸钱造势：*cmtza 代码 金额 想说的话。钱花在舆论投流上，涨跌全由代码随机（以涨为主，跟砸多少无关），
-        小丁只负责审核和圆。砸完这支股票锁仓一段时间，砸得越多锁得越久"""
+        """砸钱造势：*cmtza 代码 金额 想说的话。钱花在舆论投流上，涨跌全由代码按彩票制随机（以涨为主，
+        砸得越多越容易中大档），小丁只负责审核和圆。砸完这支股票锁仓一段时间，不能买也不能卖"""
         event.stop_event()
         g = await self._gate(event)
         if g is not None:
@@ -1094,7 +1123,7 @@ class DingStockPlugin(Star):
             return
 
         # 混乱邪恶：砸多少钱跟涨多少没关系，涨跌全由代码随机，小丁只负责圆
-        ch = self._za_roll()
+        ch = self._za_roll(amount)
         data = await self.llm.json(event, "stock_za", T.za_prompt(name, self._stock_line(s), amount, words, ch))
         if data and data.get("ok") is False:
             yield await self._f(event, (clip(data.get("reply"), 80) or T.T_REJECT_DIRTY) + "\n【没砸出去，不扣钱】")
@@ -1117,14 +1146,15 @@ class DingStockPlugin(Star):
             where = f"【去向】{amount - to_founder} 金币砸进了舆论投流和媒体通稿，{to_founder} 金币进了创始人【{s['founder_name']}】的腰包"
         else:
             where = "【去向】全部砸进了舆论投流和媒体通稿"
-        lock = self._za_lock_minutes(amount)
-        lock_key = f"zalock:{s['id']}:{uid}"
-        until = max(float(self.store.kv_get(lock_key, "0") or 0), time.time() + lock * 60)
-        self.store.kv_set(lock_key, until)
+        mult, _ = self._za_fatigue(s["id"])
+        if mult < 1:  # 疲劳只削幅度，方向不变，最少 1%
+            ch = (1 if ch >= 0 else -1) * max(0.01, abs(ch) * mult)
+        until = time.time() + max(0.0, self._float("za_lock_minutes", 10)) * 60
+        self.store.kv_set(f"zalock:{s['id']}:{uid}", max(until, time.time() + self._za_locked(s["id"], uid)))
         new, end, result = self._cmt_hit(s, ch)
         said = f"【{name}】给 {code} {s['name']} 砸了 {amount} 金币" + (f"：“{clip(words, 100)}”" if words else "")
         word = "上涨" if ch >= 0 else "下跌"
-        res = await self._fold(event, [said, reply, f"{result}\n【砸了】{amount} 金币\n{where}\n【锁仓】{self._mins(until - time.time())}内不能卖出这支股票"], "砸钱造势", s["name"],
+        res = await self._fold(event, [said, reply, f"{result}\n【砸了】{amount} 金币\n{where}\n【锁仓】{self._mins(self._za_locked(s['id'], uid))}内不能买卖这支股票"], "砸钱造势", s["name"],
                                preview=[clip(said, 40), f"{code} {s['name']} 受此影响{word} {abs(ch) * 100:.0f}%"])
         if res is not None:
             yield res
@@ -1149,8 +1179,8 @@ class DingStockPlugin(Star):
             f"同一支股票每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发言 {self._int('cmt_limit', 2)} 次。",
             f"{p}cmt 你想说的话\n不带代码，对整个市场发表见解。市场会随机挑 {self._int('cmt_market_min', 1)} 到 {self._int('cmt_market_max', 3)} 支在市股票各自涨跌，后果和点名发言一样。"
             f"每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发表 {self._int('cmt_limit', 2)} 次。",
-            f"{p}cmtza 代码 金额 你想说的话\n给一支股票砸钱造势，钱花在舆论、投流、媒体通稿上。市场玄学得很，大多数时候会涨，砸得少也可能涨疯，砸得多也可能纹丝不动，偶尔还会翻车。"
-            f"砸完这支股票会锁仓一段时间，砸得越多锁得越久，锁着的时候卖不出去。每次调一次模型，话费记给砸钱的人。",
+            f"{p}cmtza 代码 金额 你想说的话\n给一支股票砸钱造势，钱花在舆论、投流、媒体通稿上。市场玄学得很，大多数时候会涨，砸得越多越容易涨疯，但砸得少也可能中大奖，偶尔还会翻车；同一支股票短时间内被砸得越多，效果越弱。"
+            f"砸完这支股票锁仓 {self._float('za_lock_minutes', 10):g} 分钟，锁着的时候不能买也不能卖。每次调一次模型，话费记给砸钱的人。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
