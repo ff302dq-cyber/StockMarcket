@@ -199,6 +199,36 @@
     "default": 6,
     "hint": "公司破产后，创始人隔这么多小时才能再申请上市"
   },
+  "quit_min_minutes": {
+    "description": "上市多久后才能主动退市",
+    "type": "float",
+    "default": 30,
+    "hint": "分钟。*quit 创始人主动卖公司，上市不满这么久不让卖"
+  },
+  "quit_mult_min": {
+    "description": "主动退市卖价最低倍数",
+    "type": "float",
+    "default": 0.3,
+    "hint": "卖价 = 现价 × 最低到最高之间的随机倍数，全体股东按卖价强制套现"
+  },
+  "quit_mult_max": {
+    "description": "主动退市卖价最高倍数",
+    "type": "float",
+    "default": 3,
+    "hint": "现价的几倍"
+  },
+  "quit_founder_pct": {
+    "description": "主动退市创始人转让费",
+    "type": "float",
+    "default": 10,
+    "hint": "百分比。按全体股东套现的总额算，另外发给创始人，不从股东那儿扣"
+  },
+  "quit_cooldown_minutes": {
+    "description": "主动退市冷却",
+    "type": "float",
+    "default": 60,
+    "hint": "分钟。卖掉公司以后多久才能再申请上市。填 0 不冷却"
+  },
   "shock_pct": {
     "description": "突发事件概率",
     "type": "float",

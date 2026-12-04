@@ -25,7 +25,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.1",
+    "3.2",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -533,6 +533,10 @@ class DingStockPlugin(Star):
         if cap_found > 0 and len(mine) >= cap_found:
             names = "、".join(f"{s['code']} {s['name']}" for s in mine)
             yield await self._f(event, f"你已经是 {names} 的创始人了，每人同时最多创办 {cap_found} 家在市公司，等有一家退市再来。")
+            return
+        until = float(self.store.kv_get(f"qcd:{gid}:{uid}", "0") or 0)
+        if until > time.time():
+            yield await self._f(event, f"上一家公司刚卖掉，{self._mins(until - time.time())}后才能再申请上市。")
             return
         until = float(self.store.kv_get(f"bkcd:{gid}:{uid}", "0") or 0)
         if until > time.time():
@@ -1161,6 +1165,90 @@ class DingStockPlugin(Star):
         if end:
             await self._broadcast(self._finish(s["id"], end, new))
 
+    @filter.command("quit")
+    async def cmd_quit(self, event: AstrMessageEvent):
+        """主动退市：*quit 代码 想说的话。创始人把公司卖掉，卖价是现价乘一个随机倍数，
+        全体股东按卖价强制套现，创始人另抽一笔转让费。话费记给创始人"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        p = self._p()
+        mm = re.fullmatch(r"(\d{4})(?:\s+(.+))?", self._args(event, "quit").strip(), flags=re.S)
+        if not mm:
+            yield await self._f(event, f"退市写成 {p}quit 四位代码 想说的话，比如 {p}quit 1234 这行没前途了。话可以不写。")
+            return
+        code, words = mm.group(1), (mm.group(2) or "").strip()
+        if len(words) > self._int("cmt_max_len", 100):
+            yield await self._f(event, f"临别感言太长了，{self._int('cmt_max_len', 100)} 个字以内。")
+            return
+        if words and self._hit(words, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords")):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+        s = self.store.by_code(gid, code)
+        if s is None or s["status"] != "active":
+            yield await self._f(event, f"{code} 不在市，没有这家公司了。")
+            return
+        if str(s["founder_uid"]) != uid:
+            yield await self._f(event, f"{code} {s['name']} 的创始人是【{s['founder_name']}】，只有创始人能把公司卖掉。")
+            return
+        wait = float(s["created"]) + self._float("quit_min_minutes", 30) * 60 - time.time()
+        if wait > 0:
+            yield await self._f(event, f"{code} {s['name']} 才刚上市，{self._mins(wait)}后才能退市。")
+            return
+        left = self._za_locked(s["id"], uid)
+        if left > 0:
+            yield await self._f(event, f"你刚给 {code} {s['name']} 砸过钱，这支股票还锁着，{self._mins(left)}后才能退市。")
+            return
+
+        lo, hi = sorted((self._float("quit_mult_min", 0.3), self._float("quit_mult_max", 3)))
+        mult = random.uniform(max(0.01, lo), max(0.01, hi))
+        price = max(0.01, float(s["price"]) * mult)
+        holders = self.store.holders(s["id"])
+        data = await self.llm.json(event, "stock_quit", T.quit_prompt(
+            name, self._stock_line(s), words, mult, self._money(price), len(holders)))
+        if data and data.get("ok") is False:
+            yield await self._f(event, (clip(data.get("reply"), 80) or T.T_REJECT_DIRTY) + "\n【没卖成，公司还在】")
+            return
+        buyer = clip(data.get("buyer"), 12).strip("“”【】") if data else ""
+        reply = clip(data.get("reply"), 160) if data else ""
+        if not reply:
+            reply = random.choice(T.T_QUIT) + T.no_fee("退市")
+        buyer = buyer or random.choice(T.ACQUIRERS)
+
+        total, lines = 0, []
+        for h in holders:
+            got = int(math.floor(h["shares"] * price))
+            if got > 0:
+                self.bank.add(h["uid"], got, h["name"])
+            total += got
+            lines.append(f"【{h['name']}】{h['shares']} 份，到手 {got}")
+        bonus = int(math.floor(total * self._float("quit_founder_pct", 10) / 100))
+        if bonus > 0:
+            self.bank.add(uid, bonus, name)
+        self.store.clear_holdings(s["id"])
+        self.store.end(s["id"], "quit", buyer)
+        self.store.set_end_line(s["id"], reply)
+        cd = self._float("quit_cooldown_minutes", 60) * 60
+        if cd > 0:
+            self.store.kv_set(f"qcd:{gid}:{uid}", time.time() + cd)
+
+        said = f"【{name}】把 {code} {s['name']} 卖了" + (f"：“{clip(words, 100)}”" if words else "")
+        settle = [
+            f"【代码】{code}",
+            f"【公司名】{s['name']}",
+            f"【买家】{buyer}",
+            f"【卖价】现价 {self._money(float(s['price']))} 的 {mult * 100:.0f}%，每份 {self._money(price)}",
+            f"【股东套现】{len(holders)} 位，共 {total} 金币" if holders else "【股东套现】没有股东",
+        ] + lines + [f"【创始人转让费】{bonus} 金币"]
+        res = await self._fold(event, [said, reply, "\n".join(settle)], "主动退市", s["name"],
+                               preview=[clip(said, 40), f"{code} {s['name']} 以现价的 {mult * 100:.0f}% 卖给{buyer}"])
+        if res is not None:
+            yield res
+
     @filter.command("gshelp")
     async def cmd_help(self, event: AstrMessageEvent):
         """交易所说明"""
@@ -1181,6 +1269,8 @@ class DingStockPlugin(Star):
             f"每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发表 {self._int('cmt_limit', 2)} 次。",
             f"{p}cmtza 代码 金额 你想说的话\n给一支股票砸钱造势，钱花在舆论、投流、媒体通稿上。市场玄学得很，大多数时候会涨，砸得越多越容易涨疯，但砸得少也可能中大奖，偶尔还会翻车；同一支股票短时间内被砸得越多，效果越弱。"
             f"砸完这支股票锁仓 {self._float('za_lock_minutes', 10):g} 分钟，锁着的时候不能买也不能卖。每次调一次模型，话费记给砸钱的人。",
+            f"{p}quit 代码 想说的话\n创始人主动把自己的公司卖掉退市，话可以不写。买家出价有高有低，全体股东按卖价强制套现，创始人另拿一笔转让费。"
+            f"上市满 {self._float('quit_min_minutes', 30):g} 分钟才能卖。调一次模型，话费记给创始人。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
