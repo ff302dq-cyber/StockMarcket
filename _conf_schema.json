@@ -325,11 +325,71 @@
     "default": 3,
     "hint": "上限。每支各自在发言影响最低和最高之间随机涨跌"
   },
+  "cmt_judge_pct": {
+    "description": "发言真判断概率",
+    "type": "float",
+    "default": 50,
+    "hint": "百分比。*cmt 发言时，有这个概率由小丁真的读懂发言、自己决定谁涨谁跌、涨跌多少（幅度仍卡在发言影响最低和最高之间；不带代码时先随机抽最多 10 支给他挑）；其余的由代码先定好涨跌，小丁只负责圆。模型哪一步没调成，都退回代码随机加预设台词"
+  },
   "cmt_max_len": {
     "description": "发言最长",
     "type": "int",
     "default": 100,
     "hint": "字数"
+  },
+  "za_min_amount": {
+    "description": "砸钱最少",
+    "type": "int",
+    "default": 100,
+    "hint": "*cmtza 一次最少砸多少金币"
+  },
+  "za_max_amount": {
+    "description": "砸钱最多",
+    "type": "int",
+    "default": 0,
+    "hint": "一次最多砸多少金币，填 0 不限"
+  },
+  "za_max_up_pct": {
+    "description": "砸钱涨幅封顶",
+    "type": "float",
+    "default": 30,
+    "hint": "百分比。砸再多钱，一次最多涨这么多"
+  },
+  "za_power": {
+    "description": "砸钱涨幅系数",
+    "type": "float",
+    "default": 1.0,
+    "hint": "一次能涨的上限 = 砸的钱 ÷ 单支持仓上限 × 100% × 这个系数，再被涨幅封顶卡住。系数为 1 时，满仓的人砸钱拉盘最多赚回砸进去的钱，平均下来不划算；调大了就有人能靠砸钱套利"
+  },
+  "za_max_down_pct": {
+    "description": "砸钱最多跌",
+    "type": "float",
+    "default": 10,
+    "hint": "百分比。砸钱翻车时最多跌这么多，小丁以涨为主，只有喊的话明显唱衰或者砸法离谱才会跌"
+  },
+  "za_founder_pct": {
+    "description": "砸钱分给创始人的概率",
+    "type": "float",
+    "default": 30,
+    "hint": "百分比。砸的钱有这个概率分一部分给这家公司的创始人，其余时候全部砸进舆论投流、直接消失。给自己创办的公司砸钱不分"
+  },
+  "za_founder_share": {
+    "description": "分给创始人的比例",
+    "type": "float",
+    "default": 50,
+    "hint": "百分比。分给创始人时给多少，剩下的直接消失"
+  },
+  "za_limit": {
+    "description": "砸钱次数",
+    "type": "int",
+    "default": 2,
+    "hint": "同一个人对同一支股票，在下面这个时间窗里最多砸几次。填 0 不限"
+  },
+  "za_window_minutes": {
+    "description": "砸钱时间窗",
+    "type": "float",
+    "default": 10,
+    "hint": "分钟"
   },
   "trend_hours": {
     "description": "走势显示几次",

@@ -24,7 +24,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "2.6",
+    "2.7",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -855,9 +855,42 @@ class DingStockPlugin(Star):
         lo, hi = self._float("cmt_min_pct", -20), self._float("cmt_max_pct", 20)
         return random.uniform(min(lo, hi), max(lo, hi)) / 100
 
+    def _stock_line(self, s) -> str:
+        price = float(s["price"])
+        vs = self._pct(price / float(s["ipo_price"]) - 1)
+        trend = arrows(self.store.hist(s), self._int("trend_hours", 6)) or "刚上市"
+        return T._stock_line(str(s["code"]), s["name"], s["biz"], s["founder_name"], self._money(price), vs, trend)
+
+    @staticmethod
+    def _judge_pct(v, lo: float, hi: float) -> float | None:
+        """模型给的涨跌百分比：读不出数就返回 None，读出来了就卡进范围，0 改成 1"""
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        if math.isnan(x):
+            return None
+        x = max(min(lo, hi), min(max(lo, hi), x))
+        if abs(x) < 1:
+            x = 1.0 if x >= 0 else -1.0
+        return round(x) / 100
+
+    def _cmt_gate_log(self, key: str, kind: str = "cmt"):
+        """发言、砸钱的次数限制：超了返回 (日志, 还要等几秒)，没超返回 (日志, 0)"""
+        win = self._float(f"{kind}_window_minutes", 10) * 60
+        limit = self._int(f"{kind}_limit", 2)
+        now = time.time()
+        log = [t for t in self._pred_log.get(key, []) if now - t < win]
+        if limit > 0 and len(log) >= limit:
+            self._pred_log[key] = log
+            return log, int(win - (now - log[0])) + 1
+        return log, 0
+
     @filter.command("cmt")
     async def cmd_cmt(self, event: AstrMessageEvent):
-        """发言：*cmt 代码 理由 给一支股票吹风；*cmt 理由 对整个市场发表见解，随机波及几支股票"""
+        """发言：*cmt 代码 理由 给一支股票吹风；*cmt 理由 对整个市场发表见解，波及几支股票。
+        一部分发言由小丁真的读懂了决定涨跌（真判断），其余的代码先定涨跌、小丁负责圆。
+        真判断要模型调成功才算，哪一步不成就退回代码随机加预设台词"""
         event.stop_event()
         g = await self._gate(event)
         if g is not None:
@@ -869,9 +902,9 @@ class DingStockPlugin(Star):
         mm = re.fullmatch(r"(\d{4})\s+(.+)", args, flags=re.S)
         if not args or re.fullmatch(r"\d{4}", args):
             yield await self._f(event, f"发言写成 {self._p()}cmt 四位代码 你想说的话，比如 {self._p()}cmt 1234 这家公司明天就要上天；"
-                                       f"想对整个市场发表见解就直接 {self._p()}cmt 你想说的话，会随机影响几支股票。")
+                                       f"想对整个市场发表见解就直接 {self._p()}cmt 你想说的话，会影响几支股票。")
             return
-        market = mm is None  # 没带代码：对整个市场发言，随机挑几支股票承受后果
+        market = mm is None
         code, words = (None, args) if market else (mm.group(1), mm.group(2).strip())
         if len(words) > self._int("cmt_max_len", 100):
             yield await self._f(event, f"发言太长了，{self._int('cmt_max_len', 100)} 个字以内。")
@@ -880,60 +913,92 @@ class DingStockPlugin(Star):
             yield await self._f(event, T.T_REJECT_DIRTY)
             return
         if market:
-            stocks = self.store.active(gid)
+            stocks = list(self.store.active(gid))
             if not stocks:
                 yield await self._f(event, "市场上一家在市公司都没有，你的高见暂时无处落地。")
                 return
-            a, b = self._int("cmt_market_min", 1), self._int("cmt_market_max", 3)
-            k = min(len(stocks), max(1, random.randint(min(a, b), max(a, b))))
-            picks = random.sample(list(stocks), k)
         else:
             s = self.store.by_code(gid, code)
             if s is None or s["status"] != "active":
                 yield await self._f(event, f"{code} 不在市，没有这家公司了。")
                 return
-            picks = [s]
-        win = self._float("cmt_window_minutes", 10) * 60
-        limit = self._int("cmt_limit", 2)
+            stocks = [s]
         key = f"cmt:{gid}:{uid}:{'market' if market else code}"
-        now = time.time()
-        log = [t for t in self._pred_log.get(key, []) if now - t < win]
-        if limit > 0 and len(log) >= limit:
-            wait = int(win - (now - log[0])) + 1
-            target = "整个市场" if market else f"{code} {picks[0]['name']}"
-            yield await self._f(event, f"你刚对{target}说过 {limit} 次话了，{wait // 60} 分 {wait % 60} 秒后再来。")
-            self._pred_log[key] = log
+        log, wait = self._cmt_gate_log(key)
+        if wait:
+            target = "整个市场" if market else f"{code} {stocks[0]['name']}"
+            yield await self._f(event, f"你刚对{target}说过 {self._int('cmt_limit', 2)} 次话了，{wait // 60} 分 {wait % 60} 秒后再来。")
             return
 
-        chs = [self._cmt_roll() for _ in picks]
-        if market:
-            items = [(str(x["code"]), x["name"], x["biz"], x["founder_name"], c) for x, c in zip(picks, chs)]
-            data = await self.llm.json(event, "stock_cmt", T.market_cmt_prompt(name, words, items)) or {}
+        lo, hi = self._float("cmt_min_pct", -20), self._float("cmt_max_pct", 20)
+        a, b = self._int("cmt_market_min", 1), self._int("cmt_market_max", 3)
+        a, b = max(1, min(a, b)), max(1, max(a, b))
+        judge = random.random() * 100 < self._float("cmt_judge_pct", 50)
+        picks = chs = replies = None  # 三样都定下来才算成了
+        if judge:
+            if market:
+                pool = random.sample(stocks, min(10, len(stocks)))
+                data = await self.llm.json(event, "stock_cmt", T.market_judge_prompt(
+                    name, words, [self._stock_line(x) for x in pool], lo, hi, a, b))
+            else:
+                data = await self.llm.json(event, "stock_cmt", T.cmt_judge_prompt(
+                    name, self._stock_line(stocks[0]), words, lo, hi))
+            if data and data.get("ok") is False:
+                yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
+                return
+            if data and market:
+                by_code = {str(x["code"]): x for x in pool}
+                got, seen = [], set()
+                for it in data.get("picks") if isinstance(data.get("picks"), list) else []:
+                    if not isinstance(it, dict):
+                        continue
+                    c = str(it.get("code", "")).strip()
+                    ch = self._judge_pct(it.get("pct"), lo, hi)
+                    rp = clip(it.get("reply"), 120)
+                    if c in by_code and c not in seen and ch is not None and rp:
+                        seen.add(c)
+                        got.append((by_code[c], ch, rp))
+                if got:
+                    got = got[:b]
+                    picks, chs, replies = [x[0] for x in got], [x[1] for x in got], [x[2] for x in got]
+            elif data:
+                ch = self._judge_pct(data.get("pct"), lo, hi)
+                rp = clip(data.get("reply"), 120)
+                if ch is not None and rp:
+                    picks, chs, replies = stocks, [ch], [rp]
+            if picks is None:  # 真判断没成：代码随机定涨跌，配预设台词，不再调模型
+                picks = random.sample(stocks, min(len(stocks), random.randint(a, b))) if market else stocks
+                chs = [self._cmt_roll() for _ in picks]
+                replies = [random.choice(T.T_CMT_UP if c >= 0 else T.T_CMT_DOWN) + T.no_fee() for c in chs]
         else:
-            s = picks[0]
-            data = await self.llm.json(event, "stock_cmt", T.cmt_prompt(name, code, s["name"], s["biz"],
-                                                                        s["founder_name"], words, chs[0])) or {}
-        if data.get("ok") is False:
-            reply = clip(data.get("reply"), 80) or T.T_REJECT_DIRTY
-            yield await self._f(event, reply)
-            return
-        log.append(now)
-        self._pred_log[key] = log
-        if market:
-            raw = data.get("replies")
+            picks = random.sample(stocks, min(len(stocks), random.randint(a, b))) if market else stocks
+            chs = [self._cmt_roll() for _ in picks]
+            if market:
+                items = [(str(x["code"]), x["name"], x["biz"], x["founder_name"], c) for x, c in zip(picks, chs)]
+                data = await self.llm.json(event, "stock_cmt", T.market_cmt_prompt(name, words, items)) or {}
+            else:
+                x = picks[0]
+                data = await self.llm.json(event, "stock_cmt", T.cmt_prompt(name, code, x["name"], x["biz"],
+                                                                            x["founder_name"], words, chs[0])) or {}
+            if data.get("ok") is False:
+                yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
+                return
+            raw = data.get("replies") if market else [data.get("reply")]
             raw = raw if isinstance(raw, list) else []
-        else:
-            raw = [data.get("reply")]
+            replies = [clip(raw[i] if i < len(raw) else "", 120)
+                       or random.choice(T.T_CMT_UP if c >= 0 else T.T_CMT_DOWN) + T.no_fee()
+                       for i, c in enumerate(chs)]
+        log.append(time.time())
+        self._pred_log[key] = log
 
         said = f"【{name}】{'对整个市场发表见解' if market else '说'}：“{clip(words, 100)}”"
         nodes, ends, brief = [said], [], []
-        for i, (x, c) in enumerate(zip(picks, chs)):
-            reply = (clip(raw[i] if i < len(raw) else "", 120)
-                     or random.choice(T.T_CMT_UP if c >= 0 else T.T_CMT_DOWN) + T.no_fee())
+        for x, c, reply in zip(picks, chs, replies):
             new, end, result = self._cmt_hit(x, c)
-            nodes.append(f"{reply}\n——————\n{result}" if market else reply)
-            if not market:
-                nodes.append(result)
+            if market:
+                nodes.append(f"{reply}\n——————\n{result}")
+            else:
+                nodes += [reply, result]
             if end:
                 ends.append((x["id"], end, new))
             brief.append(f"{x['name']}{'涨' if c >= 0 else '跌'}{abs(c) * 100:.0f}%")
@@ -948,6 +1013,89 @@ class DingStockPlugin(Star):
             yield res
         for sid, end, new in ends:
             await self._broadcast(self._finish(sid, end, new))
+
+    @filter.command("cmtza")
+    async def cmd_cmtza(self, event: AstrMessageEvent):
+        """砸钱造势：*cmtza 代码 金额 想说的话。钱花在舆论投流上，小丁看钱数、内容、股价决定涨跌，以涨为主。
+        模型没调成就不扣钱、不动股价"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        p = self._p()
+        mm = re.fullmatch(r"(\d{4})\s+(\d+)(?:\s+(.+))?", self._args(event, "cmtza").strip(), flags=re.S)
+        if not mm:
+            yield await self._f(event, f"砸钱写成 {p}cmtza 四位代码 金额 想说的话，比如 {p}cmtza 1234 500 这家公司我包了。话可以不写，金额只写整数。")
+            return
+        code, amount, words = mm.group(1), int(mm.group(2)), (mm.group(3) or "").strip()
+        lo_amt, hi_amt = self._int("za_min_amount", 100), self._int("za_max_amount", 0)
+        if amount < lo_amt:
+            yield await self._f(event, f"这点钱连一条通稿都买不起，最少砸 {lo_amt} 金币。")
+            return
+        if hi_amt > 0 and amount > hi_amt:
+            yield await self._f(event, f"一次最多砸 {hi_amt} 金币，钱再多也得分几次花。")
+            return
+        if len(words) > self._int("cmt_max_len", 100):
+            yield await self._f(event, f"喊的话太长了，{self._int('cmt_max_len', 100)} 个字以内。")
+            return
+        if words and self._hit(words, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords")):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+        s = self.store.by_code(gid, code)
+        if s is None or s["status"] != "active":
+            yield await self._f(event, f"{code} 不在市，没有这家公司了。")
+            return
+        key = f"za:{gid}:{uid}:{code}"
+        log, wait = self._cmt_gate_log(key, "za")
+        if wait:
+            yield await self._f(event, f"你刚给 {code} {s['name']} 砸过 {self._int('za_limit', 2)} 次钱了，{wait // 60} 分 {wait % 60} 秒后再来。")
+            return
+        if self.bank.coins(uid, name) < amount:
+            yield await self._f(event, f"你只有 {self.bank.coins(uid, name)} 金币，砸不出 {amount}。")
+            return
+
+        # 涨幅上限跟着砸的钱走：满仓的人砸钱拉盘，最多也就赚回砸进去的钱，平均下来不划算
+        cap = max(1, self._int("hold_cap", 20000))
+        up = min(self._float("za_max_up_pct", 30), amount / cap * 100 * self._float("za_power", 1.0))
+        up = max(1.0, up)
+        down = -abs(self._float("za_max_down_pct", 10))
+        data = await self.llm.json(event, "stock_za", T.za_prompt(name, self._stock_line(s), amount, words, down, up))
+        if data and data.get("ok") is False:
+            yield await self._f(event, (clip(data.get("reply"), 80) or T.T_REJECT_DIRTY) + "\n【没砸出去，不扣钱】")
+            return
+        ch = self._judge_pct(data.get("pct"), down, up) if data else None
+        reply = clip(data.get("reply"), 120) if data else ""
+        if ch is None or not reply:
+            yield await self._f(event, "小丁这会儿联系不上（没有话费或网络波动），这次没砸出去，金币一分没扣。")
+            return
+        if not self.bank.try_spend(uid, amount, name):
+            yield await self._f(event, "就差一点，你的钱不够砸了。")
+            return
+        log.append(time.time())
+        self._pred_log[key] = log
+
+        to_founder = 0
+        founder_uid = str(s["founder_uid"] or "")
+        if founder_uid and founder_uid != uid and random.random() * 100 < self._float("za_founder_pct", 30):
+            to_founder = int(amount * self._float("za_founder_share", 50) / 100)
+            if to_founder > 0:
+                self.bank.add(founder_uid, to_founder, s["founder_name"])
+        if to_founder:
+            where = f"【去向】{amount - to_founder} 金币砸进了舆论投流和媒体通稿，{to_founder} 金币进了创始人【{s['founder_name']}】的腰包"
+        else:
+            where = "【去向】全部砸进了舆论投流和媒体通稿"
+        new, end, result = self._cmt_hit(s, ch)
+        said = f"【{name}】给 {code} {s['name']} 砸了 {amount} 金币" + (f"：“{clip(words, 100)}”" if words else "")
+        word = "上涨" if ch >= 0 else "下跌"
+        res = await self._fold(event, [said, reply, f"{result}\n【砸了】{amount} 金币\n{where}"], "砸钱造势", s["name"],
+                               preview=[clip(said, 40), f"{code} {s['name']} 受此影响{word} {abs(ch) * 100:.0f}%"])
+        if res is not None:
+            yield res
+        if end:
+            await self._broadcast(self._finish(s["id"], end, new))
 
     @filter.command("gshelp")
     async def cmd_help(self, event: AstrMessageEvent):
@@ -967,6 +1115,8 @@ class DingStockPlugin(Star):
             f"同一支股票每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发言 {self._int('cmt_limit', 2)} 次。",
             f"{p}cmt 你想说的话\n不带代码，对整个市场发表见解。市场会随机挑 {self._int('cmt_market_min', 1)} 到 {self._int('cmt_market_max', 3)} 支在市股票各自涨跌，后果和点名发言一样。"
             f"每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发表 {self._int('cmt_limit', 2)} 次。",
+            f"{p}cmtza 代码 金额 你想说的话\n给一支股票砸钱造势，钱花在舆论、投流、媒体通稿上。小丁看你砸了多少、说了什么、股价在什么位置，决定市场怎么反应，大多数时候会涨。"
+            f"每次调一次模型，话费记给砸钱的人；小丁联系不上时不扣钱。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
