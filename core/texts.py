@@ -156,6 +156,11 @@ def market_cmt_prompt(sender: str, words: str, items: list) -> str:
 只输出 JSON，replies 按上面的顺序，正好 {n} 段：{{"ok": true, "replies": ["第1家的点评", ...]}}"""
 
 
+def no_fee(what: str = "发言") -> str:
+    """模型没调成（多半是话费用完了），用预设台词时末尾加的说明"""
+    return f"（没有话费了，小丁不能根据具体{what}回复，这是代码预设回复）"
+
+
 T_CMT_UP = [
     "这番话说得有鼻子有眼，市场居然信了，股价跟着往上走了一截。",
     "话糙理不糙，股民们听完纷纷下单。",

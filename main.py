@@ -24,7 +24,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "2.4",
+    "2.5",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -403,7 +403,10 @@ class DingStockPlugin(Star):
                     e["buyer"] = buyer
                     self.store.end(e["sid"], "acquired", buyer)
         if not line:
+            tried = not e.get("shock") and self.config.get("event_with_llm", True) and ipo_ev is not None
             line = random.choice(T.T_BANKRUPT) if e["kind"] == "bankrupt" else random.choice(T.T_ACQUIRE).format(buyer=e["buyer"])
+            if tried:
+                line += T.no_fee("情况")
         self.store.set_end_line(e["sid"], line)
         if e["kind"] == "bankrupt":
             label = "破产退市"
@@ -561,7 +564,7 @@ class DingStockPlugin(Star):
 
         if not accept:
             took = self.bank.take_up_to(uid, self._rand("reject_fee_min", 100, "reject_fee_max", 300), name)
-            text = (comment or random.choice(T.T_REJECT_FALLBACK)) + f"\n【驳回，扣审核费 {took} 金币】"
+            text = (comment or random.choice(T.T_REJECT_FALLBACK) + T.no_fee("业务")) + f"\n【驳回，扣审核费 {took} 金币】"
             yield await self._s(event, text, "上市驳回")
             return
 
@@ -577,7 +580,7 @@ class DingStockPlugin(Star):
         gift = max(1, int(round(fee * self._int("founder_share_pct", 50) / 100 / price)))
         self.store.add_shares(sid, uid, name, gift, 0)
         self.store.kv_incr(day_key)
-        comment = comment or random.choice(T.T_IPO_FALLBACK)
+        comment = comment or random.choice(T.T_IPO_FALLBACK) + T.no_fee("业务")
         text = (f"{code} {cname} 上市\n主营：{biz}\n{comment}\n"
                 f"【发行价 {self._money(price)}，上市费 {fee}，创始人【{name}】获赠 {gift} 份】\n"
                 f"买入发 {self._p()}buy {code} 份数")
@@ -800,7 +803,7 @@ class DingStockPlugin(Star):
         data = await self.llm.json(event, "stock_pred",
                                    T.pred_prompt(code, s["name"], s["biz"], s["founder_name"],
                                                  self._money(price), vs, trend, mood)) or {}
-        comment = clip(data.get("comment"), 240) or random.choice(T.T_PRED_FALLBACK)
+        comment = clip(data.get("comment"), 240) or random.choice(T.T_PRED_FALLBACK) + T.no_fee("公司")
 
         def num(k, d):
             try:
@@ -925,7 +928,8 @@ class DingStockPlugin(Star):
         said = f"【{name}】{'对整个市场发表见解' if market else '说'}：“{clip(words, 100)}”"
         nodes, ends, brief = [said], [], []
         for i, (x, c) in enumerate(zip(picks, chs)):
-            reply = clip(raw[i] if i < len(raw) else "", 120) or random.choice(T.T_CMT_UP if c >= 0 else T.T_CMT_DOWN)
+            reply = (clip(raw[i] if i < len(raw) else "", 120)
+                     or random.choice(T.T_CMT_UP if c >= 0 else T.T_CMT_DOWN) + T.no_fee())
             new, end, result = self._cmt_hit(x, c)
             nodes.append(f"{reply}\n——————\n{result}" if market else reply)
             if not market:
