@@ -1,12 +1,12 @@
 # core/market.py
-"""行情：每个整点每支股票各自随机涨跌一次，完全随机，没有规律可找"""
+"""行情：每隔几分钟全场刷新一次，每支股票各自随机涨跌，完全随机，没有规律可找"""
 
 from __future__ import annotations
 
 import random
 
 # 默认涨跌表：权重,最小涨跌%,最大涨跌%（涨还是跌一半一半）
-DEFAULT_TIERS = ["65,0,8", "22,10,30", "10,30,60"]
+DEFAULT_TIERS = ["70,0,5", "22,5,15", "8,15,30"]
 
 
 def parse_tiers(lines) -> list[tuple[float, float, float]]:
@@ -23,7 +23,7 @@ def parse_tiers(lines) -> list[tuple[float, float, float]]:
     return out
 
 
-def roll_change(tiers, extreme_pct: float = 3, up_pct: float = 100, down_pct: float = 70,
+def roll_change(tiers, extreme_pct: float = 1.5, up_pct: float = 80, down_pct: float = 50,
                 rng: random.Random | None = None) -> float:
     """摇一个小时的涨跌幅，返回小数，比如 0.12 是涨 12%，-0.7 是跌 70%"""
     r = rng or random
