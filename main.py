@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import math
 import random
@@ -25,7 +26,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.5",
+    "3.6",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -993,6 +994,23 @@ class DingStockPlugin(Star):
             return log, int(win - (now - log[0])) + 1
         return log, 0
 
+    def _cmt_dup(self, gid: str, words: str):
+        """复读检查：同一句话（带不带代码都算，不分是谁发的）在时间窗里已经说过够多次，就返回 (键, None) 打回；
+        没到上限返回 (键, 时间列表)，发成功以后把这次记进去"""
+        limit = self._int("cmt_dup_limit", 2)
+        norm = re.sub(r"\s+", "", words)
+        key = f"cmtdup:{gid}:{hashlib.md5(norm.encode('utf-8')).hexdigest()}"
+        mins = self._float("cmt_dup_minutes", 1440)
+        now = time.time()
+        try:
+            log = [float(t) for t in json.loads(self.store.kv_get(key, "[]") or "[]")
+                   if mins <= 0 or now - float(t) < mins * 60]
+        except (ValueError, TypeError):
+            log = []
+        if limit > 0 and len(log) >= limit:
+            return key, None
+        return key, log
+
     @filter.command("cmt")
     async def cmd_cmt(self, event: AstrMessageEvent):
         """发言：*cmt 代码 理由 给一支股票吹风；*cmt 理由 对整个市场发表见解，波及几支股票。
@@ -1035,6 +1053,10 @@ class DingStockPlugin(Star):
         if wait:
             target = "整个市场" if market else f"{code} {stocks[0]['name']}"
             yield await self._f(event, f"你刚对{target}说过 {self._int('cmt_limit', 2)} 次话了，{wait // 60} 分 {wait % 60} 秒后再来。")
+            return
+        dup_key, dup = self._cmt_dup(gid, words)
+        if dup is None:
+            yield await self._f(event, random.choice(T.T_CMT_DUP))
             return
 
         lo, hi = self._float("cmt_min_pct", -20), self._float("cmt_max_pct", 20)
@@ -1097,6 +1119,8 @@ class DingStockPlugin(Star):
                        for i, c in enumerate(chs)]
         log.append(time.time())
         self._pred_log[key] = log
+        dup.append(time.time())
+        self.store.kv_set(dup_key, json.dumps(dup))
 
         said = f"【{name}】{'对整个市场发表见解' if market else '说'}：“{clip(words, 100)}”"
         nodes, ends, brief = [said], [], []

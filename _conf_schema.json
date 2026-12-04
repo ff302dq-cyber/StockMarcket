@@ -529,6 +529,18 @@
     "default": 100,
     "hint": "字数"
   },
+  "cmt_dup_limit": {
+    "description": "同一句发言最多几次",
+    "type": "int",
+    "default": 2,
+    "hint": "*cmt 的内容一字不差（空格不算）的话，全群在下面的时间窗里最多发这么多次，再发就打回，不调模型、不扣话费。带不带代码都算同一句，不分是谁发的。填 0 不限"
+  },
+  "cmt_dup_minutes": {
+    "description": "同一句发言的时间窗",
+    "type": "float",
+    "default": 1440,
+    "hint": "分钟。默认一天。填 0 表示永久"
+  },
   "za_min_amount": {
     "description": "砸钱最少",
     "type": "int",
