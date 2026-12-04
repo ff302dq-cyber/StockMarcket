@@ -313,6 +313,18 @@
     "default": 20,
     "hint": "百分比"
   },
+  "cmt_market_min": {
+    "description": "市场见解最少影响几支",
+    "type": "int",
+    "default": 1,
+    "hint": "不带代码的 *cmt 对整个市场发表见解时，随机挑几支在市股票受影响，这是下限。在市的不够就全挑"
+  },
+  "cmt_market_max": {
+    "description": "市场见解最多影响几支",
+    "type": "int",
+    "default": 3,
+    "hint": "上限。每支各自在发言影响最低和最高之间随机涨跌"
+  },
   "cmt_max_len": {
     "description": "发言最长",
     "type": "int",

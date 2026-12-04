@@ -117,26 +117,43 @@ T_PRED_FALLBACK = [
 ]
 
 
-def cmt_prompt(sender: str, code: str, name: str, biz: str, founder: str, words: str, ch: float,
-               market: bool = False) -> str:
-    move = f"上涨 {abs(ch) * 100:.0f}%" if ch >= 0 else f"下跌 {abs(ch) * 100:.0f}%"
-    if market:
-        head = f"""群友【{sender}】在交易所里对整个市场发表见解：
+def _cmt_rule() -> str:
+    return ("先审核这段发言。拿不准的就允许审核通过，审核不要太严格，给予充分的言论自由和节目效果，"
+            "允许炒cp、卖腐、阴阳怪气、造谣、吹牛胡扯等言论，只有明显以下要点的拒绝："
+            f"{STRICT_RULE}露骨下流、带性暗示、下三路引人不适、辱骂攻击具体某人、政治敏感、违法乱纪的不行，"
+            '不行就只输出：{"ok": false, "reply": "一句温和的拒绝（不超过40字）"}')
+
+
+def _move(ch: float) -> str:
+    return f"上涨 {abs(ch) * 100:.0f}%" if ch >= 0 else f"下跌 {abs(ch) * 100:.0f}%"
+
+
+def cmt_prompt(sender: str, code: str, name: str, biz: str, founder: str, words: str, ch: float) -> str:
+    move = _move(ch)
+    return f"""群友【{sender}】在交易所里对股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）发言造势：
 “{words}”
-市场听完，认定这段话说的就是股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）。"""
-        tail = (f"。这段话里没提“{name}”，你要一本正经地胡说八道，从公司名、主营、创始人里找角度，"
-                "把这段话硬解读成就是在说这家公司，再顺理成章推出涨跌。越离谱越要说得煞有介事、言之凿凿，"
-                "像在做严肃的行情分析；不准说这家公司是被波及、躺枪、遭殃、无辜、莫名其妙、碰巧、被随机选中")
-    else:
-        head = f"""群友【{sender}】在交易所里对股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）发言造势：
-“{words}”"""
-        tail = ""
-    return f"""{head}
-先审核这段发言。拿不准的就允许审核通过，审核不要太严格，给予充分的言论自由和节目效果，允许炒cp、卖腐、阴阳怪气、造谣、吹牛胡扯等言论，只有明显以下要点的拒绝：{STRICT_RULE}露骨下流、带性暗示、下三路引人不适、辱骂攻击具体某人、政治敏感、违法乱纪的不行，不行就只输出：{{"ok": false, "reply": "一句温和的拒绝（不超过40字）"}}
+{_cmt_rule()}
 没问题的话：市场听完这段发言，这支股票当场{move}，这个结果已经定了。
 用你的口吻点评这段发言，五十到七十字：对方是吹牛、夸、损、胡扯、复制抽象文案还是求你，就针对那个说，温和地锐评，绵里藏针；
-再自然地说出市场的反应（{move}），好像就是因为这段话才涨或者跌的，要贴着发言内容圆过去{tail}，不要说是随机的。少用星象天象之类的词。
+再自然地说出市场的反应（{move}），好像就是因为这段话才涨或者跌的，要贴着发言内容圆过去，不要说是随机的。少用星象天象之类的词。
 只输出 JSON：{{"ok": true, "reply": "点评"}}"""
+
+
+def market_cmt_prompt(sender: str, words: str, items: list) -> str:
+    """items: [(代码, 公司名, 主营, 创始人, 涨跌)]"""
+    lines = "\n".join(f"{i + 1}. {code}“{name}”（主营：{biz}，创始人【{founder}】）：当场{_move(ch)}"
+                      for i, (code, name, biz, founder, ch) in enumerate(items))
+    n = len(items)
+    return f"""群友【{sender}】在交易所里对整个市场发表见解：
+“{words}”
+{_cmt_rule()}
+没问题的话：市场听完，认定这段话说的就是下面这 {n} 家公司，它们当场涨跌如下，结果已经定了：
+{lines}
+给每家公司各写一段点评，每段四十到六十字，用你的口吻。这段话本来没点名这些公司，你要一本正经地胡说八道，
+从各家的公司名、主营、创始人里找角度，把这段话硬解读成就是在说这家公司，再顺理成章推出它的涨跌。
+越离谱越要说得煞有介事、言之凿凿，像在做严肃的行情分析；对发言本身可以温和锐评，绵里藏针。
+不准说公司是被波及、躺枪、遭殃、无辜、莫名其妙、碰巧、被随机选中，不要说是随机的。各段角度别重复，少用星象天象之类的词。
+只输出 JSON，replies 按上面的顺序，正好 {n} 段：{{"ok": true, "replies": ["第1家的点评", ...]}}"""
 
 
 T_CMT_UP = [
