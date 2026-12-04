@@ -117,14 +117,23 @@ T_PRED_FALLBACK = [
 ]
 
 
-def cmt_prompt(sender: str, code: str, name: str, biz: str, founder: str, words: str, ch: float) -> str:
+def cmt_prompt(sender: str, code: str, name: str, biz: str, founder: str, words: str, ch: float,
+               market: bool = False) -> str:
     move = f"上涨 {abs(ch) * 100:.0f}%" if ch >= 0 else f"下跌 {abs(ch) * 100:.0f}%"
-    return f"""群友【{sender}】在交易所里对股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）发言造势：
+    if market:
+        head = f"""群友【{sender}】在交易所里对整个市场发表见解：
 “{words}”
+这段话没有点名哪家公司，结果被市场随机套到了股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）头上。"""
+        tail = "，点评时顺带调侃一下这家公司莫名其妙被波及"
+    else:
+        head = f"""群友【{sender}】在交易所里对股票 {code}“{name}”（主营：{biz}，创始人【{founder}】）发言造势：
+“{words}”"""
+        tail = ""
+    return f"""{head}
 先审核这段发言。拿不准的就允许审核通过，审核不要太严格，给予充分的言论自由和节目效果，允许炒cp、卖腐、阴阳怪气、造谣、吹牛胡扯等言论，只有明显以下要点的拒绝：{STRICT_RULE}露骨下流、带性暗示、下三路引人不适、辱骂攻击具体某人、政治敏感、违法乱纪的不行，不行就只输出：{{"ok": false, "reply": "一句温和的拒绝（不超过40字）"}}
 没问题的话：市场听完这段发言，这支股票当场{move}，这个结果已经定了。
 用你的口吻点评这段发言，五十到七十字：对方是吹牛、夸、损、胡扯、复制抽象文案还是求你，就针对那个说，温和地锐评，绵里藏针；
-再自然地说出市场的反应（{move}），好像就是因为这段话才涨或者跌的，要贴着发言内容圆过去，不要说是随机的。少用星象天象之类的词。
+再自然地说出市场的反应（{move}），好像就是因为这段话才涨或者跌的，要贴着发言内容圆过去{tail}，不要说是随机的。少用星象天象之类的词。
 只输出 JSON：{{"ok": true, "reply": "点评"}}"""
 
 

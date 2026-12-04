@@ -834,36 +834,48 @@ class DingStockPlugin(Star):
             return
         gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
         await self._step(gid)
-        mm = re.fullmatch(r"(\d{4})\s+(.+)", self._args(event, "cmt"), flags=re.S)
-        if not mm:
-            yield await self._f(event, f"发言写成 {self._p()}cmt 四位代码 你想说的话，比如 {self._p()}cmt 1234 这家公司明天就要上天。")
+        args = self._args(event, "cmt").strip()
+        mm = re.fullmatch(r"(\d{4})\s+(.+)", args, flags=re.S)
+        if not args or re.fullmatch(r"\d{4}", args):
+            yield await self._f(event, f"发言写成 {self._p()}cmt 四位代码 你想说的话，比如 {self._p()}cmt 1234 这家公司明天就要上天；"
+                                       f"想对整个市场发表见解就直接 {self._p()}cmt 你想说的话，会随机砸中一支股票。")
             return
-        code, words = mm.group(1), mm.group(2).strip()
+        market = mm is None  # 没带代码：对整个市场发言，随机挑一支股票承受后果
+        code, words = (None, args) if market else (mm.group(1), mm.group(2).strip())
         if len(words) > self._int("cmt_max_len", 100):
             yield await self._f(event, f"发言太长了，{self._int('cmt_max_len', 100)} 个字以内。")
             return
         if self._hit(words, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords")):
             yield await self._f(event, T.T_REJECT_DIRTY)
             return
-        s = self.store.by_code(gid, code)
-        if s is None or s["status"] != "active":
-            yield await self._f(event, f"{code} 不在市，没有这家公司了。")
-            return
+        if market:
+            stocks = self.store.active(gid)
+            if not stocks:
+                yield await self._f(event, "市场上一家在市公司都没有，你的高见暂时无处落地。")
+                return
+            s = random.choice(stocks)
+            code = str(s["code"])
+        else:
+            s = self.store.by_code(gid, code)
+            if s is None or s["status"] != "active":
+                yield await self._f(event, f"{code} 不在市，没有这家公司了。")
+                return
         win = self._float("cmt_window_minutes", 10) * 60
         limit = self._int("cmt_limit", 2)
-        key = f"cmt:{gid}:{uid}:{code}"
+        key = f"cmt:{gid}:{uid}:{'market' if market else code}"
         now = time.time()
         log = [t for t in self._pred_log.get(key, []) if now - t < win]
         if limit > 0 and len(log) >= limit:
             wait = int(win - (now - log[0])) + 1
-            yield await self._f(event, f"你刚给 {code} {s['name']} 说过 {limit} 次话了，{wait // 60} 分 {wait % 60} 秒后再来。")
+            target = "整个市场" if market else f"{code} {s['name']}"
+            yield await self._f(event, f"你刚对{target}说过 {limit} 次话了，{wait // 60} 分 {wait % 60} 秒后再来。")
             self._pred_log[key] = log
             return
 
         lo, hi = self._float("cmt_min_pct", -20), self._float("cmt_max_pct", 20)
         ch = random.uniform(min(lo, hi), max(lo, hi)) / 100
         data = await self.llm.json(event, "stock_cmt", T.cmt_prompt(name, code, s["name"], s["biz"], s["founder_name"],
-                                                                    words, ch)) or {}
+                                                                    words, ch, market)) or {}
         if data.get("ok") is False:
             reply = clip(data.get("reply"), 80) or T.T_REJECT_DIRTY
             yield await self._f(event, reply)
@@ -889,8 +901,8 @@ class DingStockPlugin(Star):
             f"【受此影响】{word} {abs(ch) * 100:.0f}%",
             f"【现价】{self._money(new)}",
         ])
-        said = f"【{name}】说：“{clip(words, 100)}”"
-        res = await self._fold(event, [said, reply, result], "股民发言", s["name"],
+        said = f"【{name}】{'对整个市场发表见解' if market else '说'}：“{clip(words, 100)}”"
+        res = await self._fold(event, [said, reply, result], "市场见解" if market else "股民发言", s["name"],
                                preview=[clip(said, 40), f"{code} {s['name']} 受此影响{word} {abs(ch) * 100:.0f}%"])
         if res is not None:
             yield res
@@ -913,6 +925,8 @@ class DingStockPlugin(Star):
             f"同一支股票每人 {self._int('pred_window_minutes', 5)} 分钟内最多问 {self._int('pred_limit', 3)} 次。",
             f"{p}cmt 代码 你想说的话\n给一支股票发言造势：吹牛、夸、损、求小丁都行。小丁看完会点评，市场当场跟着反应，股价可能涨也可能跌。每次调一次模型，话费记给发言的人。"
             f"同一支股票每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发言 {self._int('cmt_limit', 2)} 次。",
+            f"{p}cmt 你想说的话\n不带代码，对整个市场发表见解。市场会随机挑一支在市股票跟着涨跌，后果和点名发言一样。"
+            f"每人 {self._int('cmt_window_minutes', 10)} 分钟内最多发表 {self._int('cmt_limit', 2)} 次。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
