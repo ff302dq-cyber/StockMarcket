@@ -157,8 +157,8 @@ def market_cmt_prompt(sender: str, words: str, items: list) -> str:
 
 
 def no_fee(what: str = "发言") -> str:
-    """模型没调成（多半是话费用完了），用预设台词时末尾加的说明"""
-    return f"（没有话费了，小丁不能根据具体{what}回复，这是代码预设回复）"
+    """模型没调成（话费不够或者网络波动），用预设台词时末尾加的说明"""
+    return f"（没有话费或网络波动，小丁不能根据具体{what}回复，这是代码预设回复）"
 
 
 T_CMT_UP = [
