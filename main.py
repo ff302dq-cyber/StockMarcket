@@ -24,7 +24,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "1.8",
+    "2.1",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -294,10 +294,10 @@ class DingStockPlugin(Star):
         if nxt > now:
             return []
         tiers = parse_tiers(self._list("tick_tiers"))
-        extreme = self._float("extreme_pct", 1.5)
-        up, down = self._float("extreme_up_pct", 80), self._float("extreme_down_pct", 50)
+        extreme = self._float("extreme_pct", 3)
+        up, down = self._float("extreme_up_pct", 150), self._float("extreme_down_pct", 60)
         floor_pct = self._float("bankrupt_pct", 10) / 100
-        cap_mult = self._float("acquire_mult", 4)
+        cap_mult = self._float("acquire_mult", 5)
         live = {s["id"]: {"price": float(s["price"]), "hist": self.store.hist(s),
                           "ipo": float(s["ipo_price"]), "end": None} for s in self.store.active(gid)}
         steps = 0
@@ -354,7 +354,7 @@ class DingStockPlugin(Star):
         if e.get("shock"):
             # 股市震荡：只用模板，不调模型、不花钱
             pool = T.T_SHOCK_BANKRUPT if e["kind"] == "bankrupt" else T.T_SHOCK_ACQUIRE
-            line = "【股市震荡】" + random.choice(pool).format(name=e["name"], buyer=e["buyer"])
+            line = "【突发事件】" + random.choice(pool).format(name=e["name"], buyer=e["buyer"])
         elif self.config.get("event_with_llm", True) and ipo_ev is not None:
             if e["kind"] == "bankrupt":
                 line = await self.llm.text(ipo_ev, "stock_event", T.event_prompt(e))
@@ -377,30 +377,81 @@ class DingStockPlugin(Star):
             paid = "，".join(f"{n} 到账 {g}" for n, g in e["payouts"][:12]) or "没有股东"
             sys_line = f"【{e['code']} {e['name']} 被{e['buyer']}收购，每份 {self._money(e['price'])}，{paid}】"
         text = f"{line}\n{sys_line}" if e.get("shock") else f"{sys_line}\n{line}"
+        title = f"{label}-【{e['name']}】"
+        if e.get("shock"):
+            # 卡片标题一行放不下，公司名太长就只留开头几个字
+            short = e["name"] if len(e["name"]) <= 6 else e["name"][:5] + "…"
+            title = f"突发事件-{'破产' if e['kind'] == 'bankrupt' else '被收购'}【{short}】"
         if self.config.get("event_fold", False) and self._bot is not None:
-            if await self._forward_raw(self._bot, e["gid"], f"{label}-【{e['name']}】", [text], [sys_line, line]):
+            if await self._forward_raw(self._bot, e["gid"], title, [text], [sys_line, line]):
                 return
         if e["umo"]:
             await self.context.send_message(e["umo"], MessageChain([Plain(text=text)]))
 
     async def _shock(self, gid: str) -> None:
-        """股市震荡：有人 look 时按概率触发，随机挑一家直接破产或者被收购，免得席位一直被占满"""
+        """突发事件：有人 look 时按概率触发，随机挑一家：破产、被收购、大涨、大跌。全用预设文案，不调模型"""
         if random.random() * 100 >= self._float("shock_pct", 10):
             return
         stocks = self.store.active(gid)
-        if not stocks or len(stocks) < self._int("shock_min_active", 5):
+        if not stocks:
             return
+        kinds = ["bankrupt", "acquired", "surge", "crash"]
+        weights = [max(0.0, self._float(k, d)) for k, d in (
+            ("shock_w_bankrupt", 20), ("shock_w_acquire", 15), ("shock_w_surge", 35), ("shock_w_crash", 30))]
+        if len(stocks) < self._int("shock_min_active", 5):
+            weights[0] = weights[1] = 0  # 公司太少时不让人出局，只涨跌
+        if sum(weights) <= 0:
+            return
+        kind = random.choices(kinds, weights=weights)[0]
         s = random.choice(stocks)
-        if random.random() * 100 < self._float("shock_acquire_pct", 40):
-            lo, hi = self._float("shock_premium_min", 1.2), self._float("shock_premium_max", 2.0)
-            price = float(s["price"]) * random.uniform(min(lo, hi), max(lo, hi))
+        price, ipo = float(s["price"]), float(s["ipo_price"])
+        buyer = random.choice(T.SHOCK_BUYERS)
+        if kind in ("surge", "crash"):
+            if kind == "surge":
+                ch = random.uniform(self._float("shock_surge_min", 30), self._float("shock_surge_max", 100)) / 100
+            else:
+                ch = -random.uniform(self._float("shock_crash_min", 30), self._float("shock_crash_max", 60)) / 100
+            new = max(0.01, price * (1 + ch))
+            hist = self.store.hist(s) + [round(ch, 4)]
+            cap_mult = self._float("acquire_mult", 5)
+            if new <= ipo * self._float("bankrupt_pct", 10) / 100:
+                self.store.save_price(s["id"], new, hist, 0)
+                kind = "bankrupt"
+                price = new
+            elif cap_mult > 1 and new >= ipo * cap_mult:
+                self.store.save_price(s["id"], ipo * cap_mult, hist, 0)
+                kind = "acquired"
+                price = ipo * cap_mult
+            else:
+                self.store.save_price(s["id"], new, hist, 0)
+                await self._broadcast_move(s, kind, ch, new, buyer)
+                return
+        if kind == "acquired":
+            if price == float(s["price"]):
+                lo, hi = self._float("shock_premium_min", 1.2), self._float("shock_premium_max", 2.0)
+                price = price * random.uniform(min(lo, hi), max(lo, hi))
             e = self._finish(s["id"], "acquired", price)
-            e["buyer"] = random.choice(T.SHOCK_BUYERS)
-            self.store.end(s["id"], "acquired", e["buyer"])
+            e["buyer"] = buyer
+            self.store.end(s["id"], "acquired", buyer)
         else:
-            e = self._finish(s["id"], "bankrupt", float(s["price"]))
+            e = self._finish(s["id"], "bankrupt", price)
         e["shock"] = True
         await self._broadcast(e)
+
+    async def _broadcast_move(self, s, kind: str, ch: float, price: float, buyer: str) -> None:
+        """突发大涨大跌：公司还在市，只播报一下"""
+        pool = T.T_SHOCK_SURGE if kind == "surge" else T.T_SHOCK_CRASH
+        line = "【突发事件】" + random.choice(pool).format(name=s["name"], buyer=buyer)
+        word = "暴涨" if kind == "surge" else "暴跌"
+        sys_line = f"【{s['code']} {s['name']} {word} {self._pct(ch)}，现价 {self._money(price)}】"
+        text = f"{line}\n{sys_line}"
+        short = s["name"] if len(s["name"]) <= 6 else s["name"][:5] + "…"
+        title = f"突发事件-{'大涨' if kind == 'surge' else '大跌'}【{short}】"
+        if self.config.get("event_fold", False) and self._bot is not None:
+            if await self._forward_raw(self._bot, s["group_id"], title, [text], [sys_line, line]):
+                return
+        if s["umo"]:
+            await self.context.send_message(s["umo"], MessageChain([Plain(text=text)]))
 
     # ========= 上市 =========
 
@@ -452,7 +503,7 @@ class DingStockPlugin(Star):
             yield await self._f(event, f"交易所的 {self._int('max_active', 20)} 个席位都满了，等有公司退市再来。")
             return
         day_key = f"ipo:{gid}:{today()}"
-        if int(self.store.kv_get(day_key, "0") or 0) >= self._int("daily_ipo_limit", 20):
+        if int(self.store.kv_get(day_key, "0") or 0) >= self._int("daily_ipo_limit", 40):
             yield await self._f(event, "今天上市的名额用完了，明天再来。")
             return
 
@@ -531,10 +582,10 @@ class DingStockPlugin(Star):
             return
         price = float(s["price"])
         cost = int(math.ceil(price * n))
-        fee = max(1, int(math.ceil(cost * self._float("trade_fee_pct", 2) / 100)))
+        fee = max(1, int(math.ceil(cost * self._float("trade_fee_pct", 1) / 100)))
         held = self.store.holding(s["id"], uid)
         held_n = int(held["shares"]) if held else 0
-        cap = self._int("hold_cap", 5000)
+        cap = self._int("hold_cap", 20000)
         if cap > 0 and (held_n + n) * price > cap:
             room = max(0, int(cap // price) - held_n)
             yield await self._f(event, f"每支股票最多持有价值 {cap} 金币，按现价 {self._money(price)}，你最多还能买 {room} 份。")
@@ -581,7 +632,7 @@ class DingStockPlugin(Star):
             return
         price = float(s["price"])
         gross = int(math.floor(price * n))
-        fee = min(gross, max(1, int(math.ceil(gross * self._float("trade_fee_pct", 2) / 100)))) if gross else 0
+        fee = min(gross, max(1, int(math.ceil(gross * self._float("trade_fee_pct", 1) / 100)))) if gross else 0
         part_cost = int(round(int(held["cost"]) * n / held_n))
         self.store.set_holding(s["id"], uid, held_n - n, int(held["cost"]) - part_cost)
         got = gross - fee
@@ -636,7 +687,11 @@ class DingStockPlugin(Star):
         # 每几支股票一个节点，第一个节点开头写离下次刷新还有多久
         per = max(1, self._int("look_per_node", 5))
         texts = [f"\n{sep}\n".join(blocks[i:i + per]) for i in range(0, len(blocks), per)]
-        texts[0] = f"【下次刷新】还有 {left // 60} 分 {left % 60} 秒\n{sep}\n" + texts[0]
+        cap_n = self._int("max_active", 20)
+        day_left = self._int("daily_ipo_limit", 40) - int(self.store.kv_get(f"ipo:{gid}:{today()}", "0") or 0)
+        can = max(0, min(cap_n - len(stocks), day_left))
+        texts[0] = (f"【在市公司】{len(stocks)} 家\n【本群还能上市】{can} 家\n"
+                    f"【下次刷新】还有 {left // 60} 分 {left % 60} 秒\n{sep}\n") + texts[0]
 
         mine = self.store.my_holdings(gid, uid)
         who = self._name(event)
@@ -709,7 +764,7 @@ class DingStockPlugin(Star):
         data = await self.llm.json(event, "stock_pred",
                                    T.pred_prompt(code, s["name"], s["biz"], s["founder_name"],
                                                  self._money(price), vs, trend, mood)) or {}
-        comment = clip(data.get("comment"), 140) or random.choice(T.T_PRED_FALLBACK)
+        comment = clip(data.get("comment"), 240) or random.choice(T.T_PRED_FALLBACK)
 
         def num(k, d):
             try:
@@ -722,6 +777,7 @@ class DingStockPlugin(Star):
         flat = max(0, 100 - up - down)
         conf = min(5, max(1, num("confidence", random.randint(1, 5))))
         detail = "\n".join([
+            "【小丁对下次刷新的预测结果】",
             f"【代码】{code}",
             f"【公司名】{s['name']}",
             f"【上涨】{up}%",
@@ -731,7 +787,7 @@ class DingStockPlugin(Star):
             "（小丁个人观点，仅供参考）",
         ])
         res = await self._fold(event, [comment, detail], "天象预测", s["name"],
-                               preview=[clip(comment, 40), f"上涨 {up}%  下跌 {down}%  横盘 {flat}%"])
+                               preview=[clip(comment, 40), f"预测 上涨 {up}%  下跌 {down}%  横盘 {flat}%"])
         if res is not None:
             yield res
 
@@ -740,7 +796,7 @@ class DingStockPlugin(Star):
         """交易所说明"""
         event.stop_event()
         p = self._p()
-        cap = self._int("hold_cap", 5000)
+        cap = self._int("hold_cap", 20000)
         text = [
             "天象交易所\n指令字母后面要带空格，股票代码是四位数，份数只写整数。",
             f"{p}ipo 公司名 主营业务\n申请上市。小丁可能驳回，驳回扣一点审核费；通过要交上市费，创始人白拿一些股份。"
@@ -752,7 +808,7 @@ class DingStockPlugin(Star):
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几小时的走势。你买过的股票下面会多一行，写你持有几份、市值多少。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
-            "市场偶尔还会震荡，随机让某家公司突然倒闭或者被高价收购。破产和收购都会在群里当场播报。",
+            "市场还会有突发事件，随机让某家公司暴涨、暴跌、突然倒闭或者被高价收购，都会在群里当场播报。",
             "金币和辛辛拍卖行通用。",
         ]
         res = await self._fold(event, text, "交易所说明", "")

@@ -66,7 +66,7 @@
   "daily_ipo_limit": {
     "description": "每群每天最多上市几支",
     "type": "int",
-    "default": 20,
+    "default": 40,
     "hint": ""
   },
   "founder_max_active": {
@@ -132,13 +132,13 @@
   "trade_fee_pct": {
     "description": "买卖手续费",
     "type": "float",
-    "default": 2,
+    "default": 1,
     "hint": "百分比，最少收 1 金币"
   },
   "hold_cap": {
     "description": "单支持仓上限",
     "type": "int",
-    "default": 5000,
+    "default": 20000,
     "hint": "每人每支股票，按现价算最多持有价值这么多金币。填 0 不限"
   },
   "tick_min_minutes": {
@@ -157,29 +157,29 @@
     "description": "每次刷新的涨跌表",
     "type": "list",
     "default": [
-      "70,0,5",
-      "22,5,15",
-      "8,15,30"
+      "70,0,10",
+      "22,10,30",
+      "8,30,60"
     ],
     "hint": "每行：权重,最小涨跌%,最大涨跌%。每次刷新每支股票各自抽一行，再在范围里随机，涨还是跌一半一半"
   },
   "extreme_pct": {
     "description": "极端行情概率",
     "type": "float",
-    "default": 1.5,
+    "default": 3,
     "hint": "百分比。抽中的话直接翻倍或者暴雷，一半一半"
   },
   "extreme_up_pct": {
     "description": "极端行情涨幅",
     "type": "float",
-    "default": 80,
-    "hint": "百分比，80 就是一次涨八成"
+    "default": 150,
+    "hint": "百分比，150 就是一次涨一倍半"
   },
   "extreme_down_pct": {
     "description": "极端行情跌幅",
     "type": "float",
-    "default": 50,
-    "hint": "百分比，50 就是一次跌一半"
+    "default": 60,
+    "hint": "百分比，60 就是一次跌六成"
   },
   "bankrupt_pct": {
     "description": "破产线",
@@ -190,7 +190,7 @@
   "acquire_mult": {
     "description": "收购线",
     "type": "float",
-    "default": 4,
+    "default": 5,
     "hint": "股价涨到发行价的这么多倍就被整个收购，股东按这个价套现，公司退市。填 0 不封顶"
   },
   "bankrupt_cooldown_hours": {
@@ -200,22 +200,64 @@
     "hint": "公司破产后，创始人隔这么多小时才能再申请上市"
   },
   "shock_pct": {
-    "description": "股市震荡概率",
+    "description": "突发事件概率",
     "type": "float",
     "default": 10,
-    "hint": "百分比。每次有人 look 时按这个概率触发一次震荡，随机挑一家公司直接破产或者被收购，用预设文案播报，不扣话费"
+    "hint": "百分比。每次有人 look 时按这个概率触发一次突发事件，随机挑一家公司破产、被收购、大涨或者大跌，用预设文案播报，不扣话费"
   },
   "shock_min_active": {
-    "description": "震荡最少在市家数",
+    "description": "出局类突发事件最少在市家数",
     "type": "int",
     "default": 5,
-    "hint": "在市公司少于这个数时不会震荡"
+    "hint": "在市公司少于这个数时，突发事件只会大涨大跌，不会让公司破产或被收购"
   },
-  "shock_acquire_pct": {
-    "description": "震荡时被收购的比例",
+  "shock_w_bankrupt": {
+    "description": "突发事件 破产权重",
     "type": "float",
-    "default": 40,
-    "hint": "百分比。震荡挑中的公司有这么多概率是被收购，其余是破产"
+    "default": 20,
+    "hint": "下面四种突发事件按权重抽，数字是相对的"
+  },
+  "shock_w_acquire": {
+    "description": "突发事件 被收购权重",
+    "type": "float",
+    "default": 15,
+    "hint": ""
+  },
+  "shock_w_surge": {
+    "description": "突发事件 大涨权重",
+    "type": "float",
+    "default": 35,
+    "hint": ""
+  },
+  "shock_w_crash": {
+    "description": "突发事件 大跌权重",
+    "type": "float",
+    "default": 30,
+    "hint": ""
+  },
+  "shock_surge_min": {
+    "description": "突发大涨最少",
+    "type": "float",
+    "default": 30,
+    "hint": "百分比。大涨后冲过收购线就直接按收购线被收购"
+  },
+  "shock_surge_max": {
+    "description": "突发大涨最多",
+    "type": "float",
+    "default": 100,
+    "hint": "百分比，100 就是翻倍"
+  },
+  "shock_crash_min": {
+    "description": "突发大跌最少",
+    "type": "float",
+    "default": 30,
+    "hint": "百分比。大跌后跌破破产线就直接破产"
+  },
+  "shock_crash_max": {
+    "description": "突发大跌最多",
+    "type": "float",
+    "default": 60,
+    "hint": "百分比"
   },
   "shock_premium_min": {
     "description": "震荡收购溢价最低",

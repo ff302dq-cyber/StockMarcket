@@ -6,7 +6,7 @@ from __future__ import annotations
 import random
 
 # 默认涨跌表：权重,最小涨跌%,最大涨跌%（涨还是跌一半一半）
-DEFAULT_TIERS = ["70,0,5", "22,5,15", "8,15,30"]
+DEFAULT_TIERS = ["70,0,10", "22,10,30", "8,30,60"]
 
 
 def parse_tiers(lines) -> list[tuple[float, float, float]]:
@@ -23,7 +23,7 @@ def parse_tiers(lines) -> list[tuple[float, float, float]]:
     return out
 
 
-def roll_change(tiers, extreme_pct: float = 1.5, up_pct: float = 80, down_pct: float = 50,
+def roll_change(tiers, extreme_pct: float = 3, up_pct: float = 150, down_pct: float = 60,
                 rng: random.Random | None = None) -> float:
     """摇一个小时的涨跌幅，返回小数，比如 0.12 是涨 12%，-0.7 是跌 70%"""
     r = rng or random
