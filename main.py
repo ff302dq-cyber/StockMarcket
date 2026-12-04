@@ -12,6 +12,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain, Reply
 from astrbot.api.star import Context, Star, register
 
+from .core import schedule as S
 from .core import texts as T
 from .core.bank import BankNotReady, XinBank
 from .core.llm import DingLLM, clip, tidy
@@ -26,7 +27,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.6",
+    "3.7",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -59,7 +60,8 @@ class DingStockPlugin(Star):
         while True:
             try:
                 await asyncio.sleep(20)
-                if not self.bank.ready():
+                await self._sched_check()
+                if self._paused() or not self.bank.ready():
                     continue
                 now = time.time()
                 for gid in self.store.active_groups():
@@ -90,6 +92,95 @@ class DingStockPlugin(Star):
                 await self._broadcast(e)
             except Exception as ex:
                 logger.warning(f"[交易所] 播报 {e['code']} 失败: {ex}")
+
+    # ========= 营业时间 =========
+
+    CMDS = {"ipo", "buy", "sell", "look", "pred", "cmt", "cmtza", "quit", "gshelp"}
+
+    def _rules(self):
+        return S.parse(self._list("schedule_rules"))
+
+    def _want_open(self) -> bool:
+        """按时间表现在该不该开门。没开时间表、或者规则一条都没写对，就一直开着"""
+        if not self.config.get("schedule_on", True):
+            return True
+        rules = self._rules()
+        return not rules or S.is_open(rules)
+
+    def _paused(self) -> bool:
+        """闭市中：时间表说关门，或者已经关门了但开门的收尾还没做完"""
+        return not self._want_open() or self.store.kv_get("sched_state", "open") == "closed"
+
+    def _sched_fmt(self, text: str) -> str:
+        rules = self._rules()
+        return text.replace("{next}", S.fmt(S.next_open(rules))).replace("{close}", S.fmt(S.next_close(rules)))
+
+    def _remember_group(self, event) -> None:
+        gid = str(event.get_group_id() or "")
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        if not gid or not umo:
+            return
+        groups = self._groups()
+        if groups.get(gid) != umo:
+            groups[gid] = umo
+            self.store.kv_set("sched_groups", json.dumps(groups, ensure_ascii=False))
+
+    def _groups(self) -> dict:
+        try:
+            groups = json.loads(self.store.kv_get("sched_groups", "{}") or "{}")
+        except ValueError:
+            groups = {}
+        return groups if isinstance(groups, dict) else {}
+
+    async def _notice_all(self, text: str) -> None:
+        groups = self._groups()
+        for gid in self.store.active_groups():
+            if gid not in groups:
+                rows = self.store.active(gid)
+                if rows and rows[0]["umo"]:
+                    groups[gid] = rows[0]["umo"]
+        for gid, umo in groups.items():
+            try:
+                await self.context.send_message(umo, MessageChain([Plain(text=tidy(text))]))
+            except Exception as e:
+                logger.warning(f"[交易所] 开闭市播报发到 {gid} 失败: {e}")
+
+    async def _sched_check(self) -> None:
+        """时间表一变就切换：关门时记下几点关的；开门时行情从现在重新计时，闭市那段不补算"""
+        want = self._want_open()
+        state = self.store.kv_get("sched_state", "open")
+        if not want and state != "closed":
+            self.store.kv_set("sched_state", "closed")
+            self.store.kv_set("sched_closed_at", time.time())
+            await self._notice_all(self._sched_fmt(str(self.config.get(
+                "schedule_close_notice", "") or "小丁收摊了，交易所闭市，所有股价冻结。下次开市：{next}")))
+        elif want and state == "closed":
+            for gid in self.store.active_groups():
+                self.store.kv_set(f"next:{gid}", time.time() + self._gap())
+            self.store.kv_set("sched_state", "open")
+            await self._notice_all(self._sched_fmt(str(self.config.get(
+                "schedule_open_notice", "") or "开市了！小丁回来上班，交易所营业到 {close}。")))
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=100100)
+    async def on_closed(self, event: AstrMessageEvent):
+        """闭市期间小丁的指令一律不接，只回下次开市时间"""
+        if not getattr(event, "is_at_or_wake_command", True):
+            return
+        t = str(event.message_str or "").strip().lstrip("/*" + self._p()).strip()
+        m = re.match(r"[A-Za-z]+", t)
+        if not m or m.group(0).lower() not in self.CMDS:
+            return
+        self._remember_group(event)
+        await self._sched_check()  # 刚到点还没来得及切换的话，当场切过去
+        if not self._paused():
+            return
+        event.stop_event()
+        try:
+            event.should_call_llm(False)
+        except Exception:
+            pass
+        yield self._r(event, self._sched_fmt(str(self.config.get(
+            "schedule_closed_reply", "") or "交易所闭市中，下次开市：{next}")))
 
     # ========= 小工具 =========
 
