@@ -109,21 +109,11 @@ def next_close(rules, t: datetime | None = None) -> datetime | None:
 
 
 def fmt(t: datetime | None, ref: datetime | None = None) -> str:
-    """周三 12:00 这种写法；今天、明天直接说今天、明天。24 点写成 24:00"""
+    """写成 12 月 7 日（周一）12:00 这种准确日期；半夜 12 点关门写成当天 24:00"""
     if t is None:
         return "暂时没定"
-    ref = (ref or now()).astimezone(TZ)
     t = t.astimezone(TZ)
     day, hm = t.date(), t.strftime("%H:%M")
     if hm == "00:00":
         day, hm = day - timedelta(days=1), "24:00"
-    gap = (day - ref.date()).days
-    if gap == 0:
-        name = "今天"
-    elif gap == 1:
-        name = "明天"
-    else:
-        name = "周" + WEEK[day.isoweekday() - 1]
-        if gap >= 7:
-            name = f"{day.month} 月 {day.day} 日（{name}）"
-    return f"{name} {hm}"
+    return f"{day.month} 月 {day.day} 日（周{WEEK[day.isoweekday() - 1]}）{hm}"

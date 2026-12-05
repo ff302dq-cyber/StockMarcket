@@ -27,7 +27,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.7",
+    "3.8",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -154,12 +154,29 @@ class DingStockPlugin(Star):
             self.store.kv_set("sched_closed_at", time.time())
             await self._notice_all(self._sched_fmt(str(self.config.get(
                 "schedule_close_notice", "") or "小丁收摊了，交易所闭市，所有股价冻结。下次开市：{next}")))
+        elif want and state != "closed":
+            await self._sched_warn()
         elif want and state == "closed":
             for gid in self.store.active_groups():
                 self.store.kv_set(f"next:{gid}", time.time() + self._gap())
             self.store.kv_set("sched_state", "open")
             await self._notice_all(self._sched_fmt(str(self.config.get(
                 "schedule_open_notice", "") or "开市了！小丁回来上班，交易所营业到 {close}。")))
+
+    async def _sched_warn(self) -> None:
+        """闭市前几分钟在群里提醒一次，每次关门只提醒一回"""
+        mins = self._float("schedule_warn_minutes", 5)
+        if not self.config.get("schedule_on", True) or mins <= 0:
+            return
+        close = S.next_close(self._rules())
+        if close is None:
+            return
+        left = close.timestamp() - S.now().timestamp()
+        mark = str(int(close.timestamp()))
+        if 0 < left <= mins * 60 and self.store.kv_get("sched_warned", "") != mark:
+            self.store.kv_set("sched_warned", mark)
+            text = str(self.config.get("schedule_warn_notice", "") or "交易所还有 {mins} 分钟闭市，{close} 准时收摊。下次开市：{next}")
+            await self._notice_all(self._sched_fmt(text.replace("{mins}", f"{max(1, round(left / 60))}")))
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=100100)
     async def on_closed(self, event: AstrMessageEvent):
@@ -172,7 +189,7 @@ class DingStockPlugin(Star):
             return
         self._remember_group(event)
         await self._sched_check()  # 刚到点还没来得及切换的话，当场切过去
-        if not self._paused():
+        if not self._paused() or m.group(0).lower() == "look":  # 闭市也能查阅
             return
         event.stop_event()
         try:
@@ -897,8 +914,10 @@ class DingStockPlugin(Star):
         if cd > 0 and time.time() - self._look_cd.get(key, 0) < cd:
             return  # 冷却中，不理
         self._look_cd[key] = time.time()
-        await self._step(gid)
-        await self._shock(gid)
+        closed = self._paused()
+        if not closed:  # 闭市只给看，行情和突发事件都不动
+            await self._step(gid)
+            await self._shock(gid)
 
         stocks = self.store.active(gid)
         if not stocks:
@@ -928,8 +947,13 @@ class DingStockPlugin(Star):
         cap_n = self._int("max_active", 20)
         day_left = self._int("daily_ipo_limit", 40) - int(self.store.kv_get(f"ipo:{gid}:{today()}", "0") or 0)
         can = max(0, min(cap_n - len(stocks), day_left))
-        texts[0] = (f"【在市公司】{len(stocks)} 家\n【本群还能上市】{can} 家\n"
-                    f"【下次刷新】还有 {left // 60} 分 {left % 60} 秒\n{sep}\n") + texts[0]
+        if closed:
+            nxt = S.fmt(S.next_open(self._rules()))
+            texts[0] = (f"【已经闭市，仅供查阅】\n【下次开市】{nxt}\n"
+                        f"【在市公司】{len(stocks)} 家\n{sep}\n") + texts[0]
+        else:
+            texts[0] = (f"【在市公司】{len(stocks)} 家\n【本群还能上市】{can} 家\n"
+                        f"【下次刷新】还有 {left // 60} 分 {left % 60} 秒\n{sep}\n") + texts[0]
 
         mine = self.store.my_holdings(gid, uid)
         who = self._name(event)
@@ -959,6 +983,8 @@ class DingStockPlugin(Star):
         preview = [f"领涨 {best[1]['code']} {best[1]['name']} 较发行{self._pct(best[0])}"]
         if len(rows) > 1:
             preview.append(f"垫底 {worst[1]['code']} {worst[1]['name']} 较发行{self._pct(worst[0])}")
+        if closed:
+            preview = ["已经闭市，仅供查阅"] + preview[:1]
         res = await self._private(event, texts, "天象行情", preview, fold=True)
         if res is not None:
             yield res
@@ -1085,6 +1111,26 @@ class DingStockPlugin(Star):
             return log, int(win - (now - log[0])) + 1
         return log, 0
 
+    def _cmt_global(self, gid: str):
+        """全群 cmt、cmt 代码、cmtza 合起来的次数限制：超了返回还要等几秒，没超返回 0"""
+        win = self._float("cmt_global_window_minutes", 10) * 60
+        limit = self._int("cmt_global_limit", 5)
+        if limit <= 0 or win <= 0:
+            return 0
+        now = time.time()
+        log = [t for t in self._pred_log.get(f"cmtall:{gid}", []) if now - t < win]
+        self._pred_log[f"cmtall:{gid}"] = log
+        return int(win - (now - log[0])) + 1 if len(log) >= limit else 0
+
+    def _cmt_global_hit(self, gid: str) -> None:
+        self._pred_log.setdefault(f"cmtall:{gid}", []).append(time.time())
+
+    def _cmt_global_tip(self, wait: int) -> str:
+        mins = self._float("cmt_global_window_minutes", 10)
+        mins = int(mins) if mins == int(mins) else mins
+        return (f"全群 {mins} 分钟内已经发过 {self._int('cmt_global_limit', 5)} 次见解和砸钱了，"
+                f"市场消化不过来，{wait // 60} 分 {wait % 60} 秒后再来。")
+
     def _cmt_dup(self, gid: str, words: str):
         """复读检查：同一句话（带不带代码都算，不分是谁发的）在时间窗里已经说过够多次，就返回 (键, None) 打回；
         没到上限返回 (键, 时间列表)，发成功以后把这次记进去"""
@@ -1144,6 +1190,10 @@ class DingStockPlugin(Star):
         if wait:
             target = "整个市场" if market else f"{code} {stocks[0]['name']}"
             yield await self._f(event, f"你刚对{target}说过 {self._int('cmt_limit', 2)} 次话了，{wait // 60} 分 {wait % 60} 秒后再来。")
+            return
+        gwait = self._cmt_global(gid)
+        if gwait:
+            yield await self._f(event, self._cmt_global_tip(gwait))
             return
         dup_key, dup = self._cmt_dup(gid, words)
         if dup is None:
@@ -1210,6 +1260,7 @@ class DingStockPlugin(Star):
                        for i, c in enumerate(chs)]
         log.append(time.time())
         self._pred_log[key] = log
+        self._cmt_global_hit(gid)
         dup.append(time.time())
         self.store.kv_set(dup_key, json.dumps(dup))
 
@@ -1331,6 +1382,10 @@ class DingStockPlugin(Star):
         if wait:
             yield await self._f(event, f"你刚给 {code} {s['name']} 砸过 {self._int('za_limit', 2)} 次钱了，{wait // 60} 分 {wait % 60} 秒后再来。")
             return
+        gwait = self._cmt_global(gid)
+        if gwait:
+            yield await self._f(event, self._cmt_global_tip(gwait))
+            return
         if self.bank.coins(uid, name) < amount:
             yield await self._f(event, f"你只有 {self.bank.coins(uid, name)} 金币，砸不出 {amount}。")
             return
@@ -1348,6 +1403,7 @@ class DingStockPlugin(Star):
             return
         log.append(time.time())
         self._pred_log[key] = log
+        self._cmt_global_hit(gid)
 
         to_founder = 0
         founder_uid = str(s["founder_uid"] or "")

@@ -705,7 +705,7 @@
     "description": "营业时间表开关",
     "type": "bool",
     "default": true,
-    "hint": "打开后只在下面写的时间里营业，其余时间闭市：股价冻结、突发事件暂停，所有指令只回下次开市时间。开门和关门时在群里各播报一句。时间一律按北京时间算"
+    "hint": "打开后只在下面写的时间里营业，其余时间闭市：股价冻结、突发事件暂停，所有指令只回下次开市时间。开门和关门时在群里各播报一句。时间一律按北京时间算。闭市时 look 照样能看行情和持仓，开头写着“已经闭市，仅供查阅”"
   },
   "schedule_rules": {
     "description": "营业时间",
@@ -733,5 +733,29 @@
     "type": "string",
     "default": "交易所闭市中，下次开市：{next}",
     "hint": "闭市期间有人发小丁的指令时回这句。{next} 会换成下次开市时间"
+  },
+  "schedule_warn_minutes": {
+    "description": "闭市前几分钟提醒",
+    "type": "float",
+    "default": 5,
+    "hint": "离关门还剩这么多分钟时在群里播报一次提醒。填 0 不提醒"
+  },
+  "schedule_warn_notice": {
+    "description": "闭市前提醒播报",
+    "type": "string",
+    "default": "交易所还有 {mins} 分钟闭市，{close} 准时收摊。下次开市：{next}",
+    "hint": "{mins} 是还剩几分钟，{close} 是关门时间，{next} 是下次开门时间，都写准确日期"
+  },
+  "cmt_global_window_minutes": {
+    "description": "全群发言砸钱冷却：时间窗（分钟）",
+    "type": "float",
+    "default": 10,
+    "hint": "cmt、cmt 代码、cmtza 全群所有人合起来算次数，在这么多分钟里最多发【全群发言砸钱次数】次"
+  },
+  "cmt_global_limit": {
+    "description": "全群发言砸钱次数",
+    "type": "int",
+    "default": 5,
+    "hint": "全群在上面的时间窗里一共能发几次 cmt、cmt 代码、cmtza。填 0 不限"
   }
 }
