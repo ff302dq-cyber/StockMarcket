@@ -27,7 +27,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.8",
+    "3.9",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -1122,8 +1122,14 @@ class DingStockPlugin(Star):
         self._pred_log[f"cmtall:{gid}"] = log
         return int(win - (now - log[0])) + 1 if len(log) >= limit else 0
 
-    def _cmt_global_hit(self, gid: str) -> None:
-        self._pred_log.setdefault(f"cmtall:{gid}", []).append(time.time())
+    def _cmt_global_hit(self, gid: str, stamp: float | None = None) -> None:
+        self._pred_log.setdefault(f"cmtall:{gid}", []).append(stamp or time.time())
+
+    def _unstamp(self, key: str, stamp: float) -> None:
+        """占好的名额退回去：被小丁打回、钱不够这类没发成的"""
+        log = self._pred_log.get(key) or []
+        if stamp in log:
+            log.remove(stamp)
 
     def _cmt_global_tip(self, wait: int) -> str:
         mins = self._float("cmt_global_window_minutes", 10)
@@ -1135,7 +1141,7 @@ class DingStockPlugin(Star):
         """复读检查：同一句话（带不带代码都算，不分是谁发的）在时间窗里已经说过够多次，就返回 (键, None) 打回；
         没到上限返回 (键, 时间列表)，发成功以后把这次记进去"""
         limit = self._int("cmt_dup_limit", 2)
-        norm = re.sub(r"\s+", "", words)
+        norm = re.sub(r"[\s\W_]+", "", words).lower()  # 空格标点大小写不同也算同一句
         key = f"cmtdup:{gid}:{hashlib.md5(norm.encode('utf-8')).hexdigest()}"
         mins = self._float("cmt_dup_minutes", 1440)
         now = time.time()
@@ -1199,6 +1205,22 @@ class DingStockPlugin(Star):
         if dup is None:
             yield await self._f(event, random.choice(T.T_CMT_DUP))
             return
+        # 检查一过就先把名额占上：小丁写回复要好几秒，不先占的话几个人同时复读会一起漏过去
+        stamp = time.time()
+        log.append(stamp)
+        self._pred_log[key] = log
+        self._cmt_global_hit(gid, stamp)
+        dup.append(stamp)
+        self.store.kv_set(dup_key, json.dumps(dup))
+
+        def release():
+            self._unstamp(key, stamp)
+            self._unstamp(f"cmtall:{gid}", stamp)
+            try:
+                left = [t for t in json.loads(self.store.kv_get(dup_key, "[]") or "[]") if float(t) != stamp]
+                self.store.kv_set(dup_key, json.dumps(left))
+            except (ValueError, TypeError):
+                pass
 
         lo, hi = self._float("cmt_min_pct", -20), self._float("cmt_max_pct", 20)
         a, b = self._int("cmt_market_min", 1), self._int("cmt_market_max", 3)
@@ -1214,6 +1236,7 @@ class DingStockPlugin(Star):
                 data = await self.llm.json(event, "stock_cmt", T.cmt_judge_prompt(
                     name, self._stock_line(stocks[0]), words, lo, hi))
             if data and data.get("ok") is False:
+                release()
                 yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
                 return
             if data and market:
@@ -1251,6 +1274,7 @@ class DingStockPlugin(Star):
                 data = await self.llm.json(event, "stock_cmt", T.cmt_prompt(name, code, x["name"], x["biz"],
                                                                             x["founder_name"], words, chs[0])) or {}
             if data.get("ok") is False:
+                release()
                 yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
                 return
             raw = data.get("replies") if market else [data.get("reply")]
@@ -1258,11 +1282,6 @@ class DingStockPlugin(Star):
             replies = [clip(raw[i] if i < len(raw) else "", 120)
                        or random.choice(T.T_CMT_UP if c >= 0 else T.T_CMT_DOWN) + T.no_fee()
                        for i, c in enumerate(chs)]
-        log.append(time.time())
-        self._pred_log[key] = log
-        self._cmt_global_hit(gid)
-        dup.append(time.time())
-        self.store.kv_set(dup_key, json.dumps(dup))
 
         said = f"【{name}】{'对整个市场发表见解' if market else '说'}：“{clip(words, 100)}”"
         nodes, ends, brief = [said], [], []
@@ -1389,21 +1408,26 @@ class DingStockPlugin(Star):
         if self.bank.coins(uid, name) < amount:
             yield await self._f(event, f"你只有 {self.bank.coins(uid, name)} 金币，砸不出 {amount}。")
             return
+        stamp = time.time()  # 先占名额，免得几个人同时砸一起漏过去
+        log.append(stamp)
+        self._pred_log[key] = log
+        self._cmt_global_hit(gid, stamp)
 
         # 混乱邪恶：砸多少钱跟涨多少没关系，涨跌全由代码随机，小丁只负责圆
         ch = self._za_roll(amount)
         data = await self.llm.json(event, "stock_za", T.za_prompt(name, self._stock_line(s), amount, words, ch))
         if data and data.get("ok") is False:
+            self._unstamp(key, stamp)
+            self._unstamp(f"cmtall:{gid}", stamp)
             yield await self._f(event, (clip(data.get("reply"), 80) or T.T_REJECT_DIRTY) + "\n【没砸出去，不扣钱】")
             return
         reply = (clip(data.get("reply"), 120) if data else "") or \
             random.choice(T.T_ZA_UP if ch >= 0 else T.T_ZA_DOWN) + T.no_fee("砸钱")
         if not self.bank.try_spend(uid, amount, name):
+            self._unstamp(key, stamp)
+            self._unstamp(f"cmtall:{gid}", stamp)
             yield await self._f(event, "就差一点，你的钱不够砸了。")
             return
-        log.append(time.time())
-        self._pred_log[key] = log
-        self._cmt_global_hit(gid)
 
         to_founder = 0
         founder_uid = str(s["founder_uid"] or "")
