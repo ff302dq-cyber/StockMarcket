@@ -27,7 +27,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.14",
+    "3.15",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -454,14 +454,6 @@ class DingStockPlugin(Star):
         cap_mult = self._float("acquire_mult", 5)
         live = {s["id"]: {"price": float(s["price"]), "hist": self.store.hist(s),
                           "ipo": float(s["ipo_price"]), "end": None} for s in self.store.active(gid)}
-        # 内幕消息应验：真消息挂的额外涨跌，在这次刷新的第一步加上
-        extra = {}
-        if nxt <= now:
-            for sid in live:
-                v = float(self.store.kv_get(f"nmmove:{sid}", "0") or 0)
-                if v:
-                    extra[sid] = v
-                    self.store.kv_set(f"nmmove:{sid}", 0)
         steps = 0
         while nxt <= now and steps < 2000:
             steps += 1
@@ -469,8 +461,7 @@ class DingStockPlugin(Star):
             for sid, st in live.items():
                 if st["end"]:
                     continue
-                ch = roll_change(tiers, extreme, up, down) + extra.pop(sid, 0.0)
-                ch = max(-0.99, ch)
+                ch = roll_change(tiers, extreme, up, down)
                 st["price"] = max(0.01, st["price"] * (1 + ch))
                 st["hist"].append(round(ch, 4))
                 if st["price"] <= st["ipo"] * floor_pct:
@@ -1769,7 +1760,7 @@ class DingStockPlugin(Star):
 
     @filter.command("nm")
     async def cmd_nm(self, event: AstrMessageEvent):
-        """内幕消息：花钱买小丁一条小道消息，真假和方向由代码决定，真的话下次刷新应验。消息发群里，话费记给买的人"""
+        """内幕消息：花钱买小丁一条小道消息，真假和方向由代码决定，买完当场揭晓：真的按消息方向涨跌，假的反着走。话费记给买的人"""
         event.stop_event()
         g = await self._gate(event)
         if g is not None:
@@ -1801,14 +1792,18 @@ class DingStockPlugin(Star):
             yield await self._f(event, "就差一点，你的钱不够买这条内幕了。")
             return
         self.store.kv_set(day_key, used + 1)
-        if true:  # 真消息：下次行情刷新时这支股票额外涨跌一截
-            mag = self._roll("nm_min_pct", 30, "nm_max_pct", 90)
-            pend = float(self.store.kv_get(f"nmmove:{s['id']}", "0") or 0)
-            self.store.kv_set(f"nmmove:{s['id']}", pend + (abs(mag) if up else -abs(mag)))
-        text = f"{tip}\n【{name} 花了 {price} 金币买的】是真是假，下次行情刷新见分晓。"
-        res = await self._s(event, text, "内幕消息")
+        # 当场揭晓：真消息按消息方向变，假消息市场反着走
+        mag = abs(self._roll("nm_min_pct", 30, "nm_max_pct", 90))
+        ch = mag if up == true else -mag
+        new, end, result = self._cmt_hit(s, ch)
+        verdict = "【消息属实】" if true else "【消息是假的，市场反着走了】"
+        word = "上涨" if ch >= 0 else "下跌"
+        res = await self._fold(event, [f"{tip}\n【{name} 花了 {price} 金币买的】", f"{verdict}\n{result}"], "内幕消息", name,
+                               preview=[clip(tip, 40), f"{s['code']} {s['name']} {verdict[1:-1]}，{word} {abs(ch) * 100:.0f}%"])
         if res is not None:
             yield res
+        if end:
+            await self._broadcast(self._finish(s["id"], end, new))
 
     @filter.command("quit")
     async def cmd_quit(self, event: AstrMessageEvent):
@@ -1920,7 +1915,7 @@ class DingStockPlugin(Star):
             f"同一家公司 {self._float('cb_cooldown_minutes', 10):g} 分钟只能发一期，发完创始人锁仓 {self._float('cb_lock_minutes', 10):g} 分钟。调一次模型，话费记给创始人。",
             f"{p}gdh 代码 议题\n创始人召集股东大会。开会期间股东用 {p}fy 代码 你的发言 参会，每位股东都要发言，快散会还没发言的会收到小窗提醒。"
             f"开 {self._float('gdh_minutes', 10):g} 分钟后小丁写会议记录，所有发言都会被编进去；会上要是决定改名、改主营，公司就真的改，股价也跟着动。发言不收费，记上了会给那条消息贴个 OK；散会写会议记录调一次模型，话费记给创始人。",
-            f"{p}nm\n花 {self._int('nm_price', 1000)} 金币找小丁买一条内幕消息，消息发在群里。消息有真有假，真的话下次行情刷新时应验。每人每天最多买 {self._int('nm_daily_limit', 15)} 条，话费记给买的人。",
+            f"{p}nm\n花 {self._int('nm_price', 1000)} 金币找小丁买一条内幕消息，消息发在群里。买完当场揭晓：真消息股价立刻按消息方向变，假消息市场反着走。每人每天最多买 {self._int('nm_daily_limit', 15)} 条，话费记给买的人。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"

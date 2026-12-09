@@ -840,16 +840,16 @@
     "description": "内幕消息：真消息概率（%）",
     "type": "float",
     "default": 50,
-    "hint": "真消息会在下次行情刷新时应验"
+    "hint": "买完当场揭晓：真消息股价立刻按消息方向变，假消息市场反着走"
   },
   "nm_min_pct": {
-    "description": "内幕消息：应验幅度下限（%）",
+    "description": "内幕消息：揭晓时涨跌幅度下限（%）",
     "type": "float",
     "default": 30,
-    "hint": "真消息应验时，那支股票在下次刷新里额外涨或跌这么多"
+    "hint": "不管真假，揭晓时那支股票当场涨或跌这么多"
   },
   "nm_max_pct": {
-    "description": "内幕消息：应验幅度上限（%）",
+    "description": "内幕消息：揭晓时涨跌幅度上限（%）",
     "type": "float",
     "default": 90,
     "hint": ""
