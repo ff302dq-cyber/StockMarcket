@@ -27,7 +27,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.11",
+    "3.12",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -1671,10 +1671,22 @@ class DingStockPlugin(Star):
         if not self._clean(words):
             yield await self._f(event, T.T_REJECT_DIRTY)
             return
-        m["speeches"][uid] = [name, clip(words, 100)]
+        words = clip(words, 100)
+        # 发言当场让小丁写成会议记录里的一段，话费记给发言的人自己
+        data = await self.llm.json(event, "stock_gdh_fy", T.gdh_fy_prompt(name, self._stock_line(s), m["topic"], words))
+        if data and data.get("ok") is False:
+            yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
+            return
+        record = clip((data or {}).get("record"), 160) or f"【{name}】发言：“{words}”" + T.no_fee("发言")
+        meetings = self._meetings()  # 写记录花了几秒，重新读一遍免得盖掉别人的发言
+        m = meetings.get(str(s["id"]))
+        if m is None:
+            yield await self._f(event, "刚刚散会了，这段发言没赶上。")
+            return
+        m["speeches"][uid] = [name, words, record]
         self._save_meetings(meetings)
         left = max(0, m["end"] - time.time())
-        yield await self._private(event, [f"你在 {code} {s['name']} 股东大会上的发言已记录，{self._mins(left)}后散会。再发一次会覆盖这次。"], "股东大会")
+        yield await self._private(event, [f"你在 {code} {s['name']} 股东大会上的发言已记入会议记录：\n{record}\n{self._mins(left)}后散会。再发一次会覆盖这次。"], "股东大会")
 
     async def _gdh_tick(self) -> None:
         """每次行情循环看一眼：快散会了提醒没发言的股东，到点就散会"""
@@ -1709,7 +1721,8 @@ class DingStockPlugin(Star):
         event = self._gdh_events.pop(sid, None)
         if s is None or s["status"] != "active":
             return
-        speeches = [(n, t) for n, t in m["speeches"].values()]
+        speeches = [tuple(v) + ("",) * (3 - len(v)) for v in m["speeches"].values()]
+        records = [r or f"【{n}】发言：“{t}”" for n, t, r in speeches]
         absent = [n for u, n in m["holders"].items() if u not in m["speeches"]]
         lo, hi = self._float("gdh_min_pct", -80), self._float("gdh_max_pct", 80)
         judge = random.random() * 100 < self._float("gdh_judge_pct", 50)
@@ -1718,15 +1731,17 @@ class DingStockPlugin(Star):
         data = None
         if event is not None:
             data = await self.llm.json(event, "stock_gdh", T.gdh_prompt(
-                m["founder"], self._stock_line(s), m["topic"], speeches, absent, judge, lo, hi, ch or 0, nmax, bmax))
-        minutes = clip((data or {}).get("minutes"), 600)
+                m["founder"], self._stock_line(s), m["topic"], records, absent, judge, lo, hi, ch or 0, nmax, bmax))
+        opening = clip((data or {}).get("opening"), 200)
+        resolution = clip((data or {}).get("resolution"), 300)
         if judge:
             ch = self._judge_pct((data or {}).get("pct"), lo, hi)
-        if not minutes or ch is None:  # 哪一步没成都退回代码随机加预设
+        if not opening or not resolution or ch is None:  # 哪一步没成都退回代码随机加预设
             data = {}
             ch = ch if (ch is not None and not judge) else self._roll("gdh_min_pct", -80, "gdh_max_pct", 80)
-            said = "；".join(f"【{n}】说“{t}”" for n, t in speeches) or "没有股东发言"
-            minutes = f"{said}。{random.choice(T.T_GDH)}" + T.no_fee("会议")
+            opening = random.choice(T.T_GDH_OPEN).format(founder=m["founder"], topic=m["topic"])
+            resolution = random.choice(T.T_GDH) + T.no_fee("会议")
+        minutes = "\n".join([opening] + records + [resolution])
         changes = []
         new_name = clip(str(data.get("name") or "").strip("“”【】 "), nmax)
         new_biz = clip(str(data.get("biz") or "").strip(), bmax)
@@ -1904,7 +1919,7 @@ class DingStockPlugin(Star):
             f"{p}cb 代码 想补充的话\n创始人发布公司财报，补充的话可以不写。小丁现编一份财报，市场看完当场涨跌，幅度可能很大。"
             f"同一家公司 {self._float('cb_cooldown_minutes', 120):g} 分钟只能发一期，发完创始人锁仓 {self._float('cb_lock_minutes', 10):g} 分钟。调一次模型，话费记给创始人。",
             f"{p}gdh 代码 议题\n创始人召集股东大会。开会期间股东用 {p}fy 代码 你的发言 参会，每位股东都要发言，快散会还没发言的会收到小窗提醒。"
-            f"开 {self._float('gdh_minutes', 10):g} 分钟后小丁写会议记录，所有发言都会被编进去；会上要是决定改名、改主营，公司就真的改，股价也跟着动。调一次模型，话费记给创始人。",
+            f"开 {self._float('gdh_minutes', 10):g} 分钟后小丁写会议记录，所有发言都会被编进去；会上要是决定改名、改主营，公司就真的改，股价也跟着动。股东每次发言小丁当场记一段，话费记给发言的人；散会写开场和决议那次记给创始人。",
             f"{p}nm\n花 {self._int('nm_price', 500)} 金币找小丁买一条内幕消息，结果发小窗。消息有真有假，真的话下次行情刷新时应验。每人每天最多买 {self._int('nm_daily_limit', 3)} 条，话费记给买的人。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"

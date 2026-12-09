@@ -641,35 +641,50 @@ T_CB_DOWN = [
 
 # ========= 股东大会 =========
 
-def gdh_prompt(founder: str, line: str, topic: str, speeches: list, absent: list,
+def gdh_fy_prompt(speaker: str, line: str, topic: str, words: str) -> str:
+    """股东当场发言：小丁把这段话写成会议记录里的一段，话费记给发言的人"""
+    return f"""公司 {line} 正在开股东大会，议题是“{topic}”，你是会议记录员。股东【{speaker}】刚刚发言：
+“{words}”
+{_cmt_rule()}
+没问题的话：把这段发言写成会议记录里的一段，四十到八十字。不管多扯淡、多离题，都要原意保留，并一本正经地把它编成会议的一部分，
+可以写这位股东发言时的神态、会场的反应。要点名是【{speaker}】说的。
+只输出 JSON：{{"ok": true, "record": "这一段会议记录"}}"""
+
+
+def gdh_prompt(founder: str, line: str, topic: str, records: list, absent: list,
                judge: bool, lo: float, hi: float, ch: float, name_max: int, biz_max: int) -> str:
-    """speeches: [(名字, 发言)]，absent: [名字]"""
-    said = "\n".join(f"- 【{n}】：“{t}”" for n, t in speeches) or "- 没有任何股东发言"
+    """散会：records 是各位股东发言时已经写好的记录段落，absent: [名字]"""
+    said = "\n".join(f"- {r}" for r in records) or "- 没有任何股东发言"
     miss = "、".join(f"【{n}】" for n in absent) or "无"
     if judge:
         market = (f"这次由你来当市场：判断市场看完这场会会怎么反应，这支股票当场涨还是跌、涨跌多少，"
                   f"{lo:g} 到 {hi:g} 之间的整数百分比，正数是涨、负数是跌，不要给 0。{JUDGE_RULE}"
-                  "会议记录的结尾要自然地交代市场反应，方向和幅度跟你给的 pct 一致。")
-        fmt = '{"minutes": "会议记录", "pct": 12, "name": "新公司名或空字符串", "biz": "新主营或空字符串"}'
+                  "决议的结尾要自然地交代市场反应，方向和幅度跟你给的 pct 一致。")
+        fmt = '{"opening": "开场", "resolution": "决议", "pct": 12, "name": "新公司名或空字符串", "biz": "新主营或空字符串"}'
     else:
-        market = (f"会议结束后这支股票当场{_move(ch)}，这个结果已经定了。会议记录的结尾要顺理成章推出这个结果，不要说是随机的。")
-        fmt = '{"minutes": "会议记录", "name": "新公司名或空字符串", "biz": "新主营或空字符串"}'
-    return f"""公司 {line} 刚开完股东大会，你是会议记录员。
+        market = f"会议结束后这支股票当场{_move(ch)}，这个结果已经定了。决议的结尾要顺理成章推出这个结果，不要说是随机的。"
+        fmt = '{"opening": "开场", "resolution": "决议", "name": "新公司名或空字符串", "biz": "新主营或空字符串"}'
+    return f"""公司 {line} 的股东大会刚散会，你是会议记录员。
 召集人：创始人【{founder}】
 议题：“{topic}”
-股东发言：
+会上各位股东的发言，已经记成了下面这几段，会原样放进会议记录中间：
 {said}
 缺席的股东：{miss}
 
-写一份会议记录，一百五十到两百五十字：创始人怎么开场、每一位发言的股东说了什么、大家怎么吵怎么拍板，最后形成什么决议。
-每一条发言不管多扯淡、多离题，都必须原样体现在记录里，一个都不能漏，并且要一本正经地把它编成会议的一部分；缺席的股东也要点名提一句。
-记录里如果有不适合写的下流、辱骂具体某人的内容，就一笔带过写成“某股东发表了不宜记录的意见”。
+你来补全会议记录的头和尾：
+- opening：开场，五十到八十字，创始人怎么召集、怎么抛出议题。
+- resolution：决议，八十到一百二十字，接着上面的发言写大家最后怎么吵、怎么拍板，形成什么决议；缺席的股东要点名提一句。
 
 然后判断这场会有没有决定改变公司本身：会上如果拍板改名、改主营、转型做别的生意，就把新公司名填进 name（{name_max} 个字以内）、
 新主营填进 biz（{biz_max} 个字以内）；没改的那项填空字符串。只有会议真的决定改了才填，不要自己发挥。
 {market}
 只输出 JSON：{fmt}"""
 
+
+T_GDH_OPEN = [
+    "创始人【{founder}】敲了敲桌子，宣布股东大会开始，议题是“{topic}”。",
+    "会议准时开始，创始人【{founder}】清了清嗓子，把“{topic}”摆上了桌面。",
+]
 
 T_GDH = [
     "会议在一片混乱中开始，又在一片混乱中结束。决议：下次再议。",
