@@ -27,7 +27,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.10",
+    "3.11",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -43,6 +43,7 @@ class DingStockPlugin(Star):
         self._sent: "OrderedDict[str, str]" = OrderedDict()
         # 上市那条消息：破产收购时小丁说话的话费记给创始人，用的就是这个。bot 重启后就没了，改用模板
         self._ipo_events: dict[int, AstrMessageEvent] = {}
+        self._gdh_events: dict[int, AstrMessageEvent] = {}  # 股东大会召集那条消息，散会时话费记给创始人
         self._bot = None
         self._self_id = "0"
         self._ticker = None
@@ -63,6 +64,7 @@ class DingStockPlugin(Star):
                 await self._sched_check()
                 if self._paused() or not self.bank.ready():
                     continue
+                await self._gdh_tick()
                 now = time.time()
                 for gid in self.store.active_groups():
                     if self._next_tick(gid) <= now:
@@ -95,7 +97,7 @@ class DingStockPlugin(Star):
 
     # ========= 营业时间 =========
 
-    CMDS = {"ipo", "buy", "sell", "look", "pred", "cmt", "cmtza", "quit", "gshelp"}
+    CMDS = {"ipo", "buy", "sell", "look", "pred", "cmt", "cmtza", "quit", "gshelp", "cb", "gdh", "fy", "nm"}
 
     def _rules(self):
         return S.parse(self._list("schedule_rules"))
@@ -157,6 +159,12 @@ class DingStockPlugin(Star):
         elif want and state != "closed":
             await self._sched_warn()
         elif want and state == "closed":
+            since = float(self.store.kv_get("sched_closed_at", "0") or 0)
+            meetings = self._meetings()
+            if meetings and since > 0:  # 闭市那段不算开会时间
+                for m in meetings.values():
+                    m["end"] = float(m["end"]) + time.time() - since
+                self._save_meetings(meetings)
             for gid in self.store.active_groups():
                 self.store.kv_set(f"next:{gid}", time.time() + self._gap())
             self.store.kv_set("sched_state", "open")
@@ -446,14 +454,23 @@ class DingStockPlugin(Star):
         cap_mult = self._float("acquire_mult", 5)
         live = {s["id"]: {"price": float(s["price"]), "hist": self.store.hist(s),
                           "ipo": float(s["ipo_price"]), "end": None} for s in self.store.active(gid)}
+        # 内幕消息应验：真消息挂的额外涨跌，在这次刷新的第一步加上
+        extra = {}
+        if nxt <= now:
+            for sid in live:
+                v = float(self.store.kv_get(f"nmmove:{sid}", "0") or 0)
+                if v:
+                    extra[sid] = v
+                    self.store.kv_set(f"nmmove:{sid}", 0)
         steps = 0
         while nxt <= now and steps < 2000:
             steps += 1
             nxt += self._gap()
-            for st in live.values():
+            for sid, st in live.items():
                 if st["end"]:
                     continue
-                ch = roll_change(tiers, extreme, up, down)
+                ch = roll_change(tiers, extreme, up, down) + extra.pop(sid, 0.0)
+                ch = max(-0.99, ch)
                 st["price"] = max(0.01, st["price"] * (1 + ch))
                 st["hist"].append(round(ch, 4))
                 if st["price"] <= st["ipo"] * floor_pct:
@@ -833,7 +850,7 @@ class DingStockPlugin(Star):
         held_n = int(held["shares"]) if held else 0
         left = self._za_locked(s["id"], uid)
         if left > 0:
-            yield await self._f(event, f"你刚给 {code} {s['name']} 砸过钱，这支股票还锁着，{self._mins(left)}后才能交易。")
+            yield await self._f(event, f"你在 {code} {s['name']} 上的锁仓还没解除（砸钱、发财报、开股东大会都会锁），{self._mins(left)}后才能交易。")
             return
         cap = self._int("hold_cap", 20000)
         if cap > 0 and (held_n + n) * price > cap:
@@ -883,7 +900,7 @@ class DingStockPlugin(Star):
             return
         left = self._za_locked(s["id"], uid)
         if left > 0:
-            yield await self._f(event, f"你刚给 {code} {s['name']} 砸过钱，这支股票还锁着，{self._mins(left)}后才能交易。")
+            yield await self._f(event, f"你在 {code} {s['name']} 上的锁仓还没解除（砸钱、发财报、开股东大会都会锁），{self._mins(left)}后才能交易。")
             return
         price = float(s["price"])
         gross = int(math.floor(price * n))
@@ -1454,6 +1471,330 @@ class DingStockPlugin(Star):
         if end:
             await self._broadcast(self._finish(s["id"], end, new))
 
+    # ========= 财报 =========
+
+    def _lock(self, sid, uid: str, minutes: float) -> None:
+        """锁仓：这段时间里不能买卖这支股票（砸钱、发财报、开股东大会都用这把锁）"""
+        if minutes <= 0:
+            return
+        until = time.time() + minutes * 60
+        self.store.kv_set(f"zalock:{sid}:{uid}", max(until, time.time() + self._za_locked(sid, uid)))
+
+    def _roll(self, lo_key: str, lo: float, hi_key: str, hi: float) -> float:
+        a, b = self._float(lo_key, lo), self._float(hi_key, hi)
+        x = random.uniform(min(a, b), max(a, b))
+        if abs(x) < 1:
+            x = 1.0 if x >= 0 else -1.0
+        return x / 100
+
+    def _clean(self, text: str) -> bool:
+        return not self._hit(text, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords"))
+
+    @filter.command("cb")
+    async def cmd_cb(self, event: AstrMessageEvent):
+        """财报：*cb 代码 想补充的话。创始人发布本期财报，一半由小丁读懂了定涨跌，一半代码定好让小丁圆。话费记给创始人"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        p = self._p()
+        mm = re.fullmatch(r"(\d{4})(?:\s+(.+))?", self._args(event, "cb").strip(), flags=re.S)
+        if not mm:
+            yield await self._f(event, f"发财报写成 {p}cb 代码 想补充的话，补充的话可以不写，比如 {p}cb 6095 本季度我们卖出了一千杯奶茶。")
+            return
+        code, words = mm.group(1), (mm.group(2) or "").strip()
+        s = self.store.by_code(gid, code)
+        if s is None or s["status"] != "active":
+            yield await self._f(event, f"{code} 不在市，没有这家公司了。")
+            return
+        if str(s["founder_uid"]) != uid:
+            yield await self._f(event, f"财报只有创始人【{s['founder_name']}】能发。")
+            return
+        if words and not self._clean(words):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+        wait = float(self.store.kv_get(f"cbcd:{s['id']}", "0") or 0) - time.time()
+        if wait > 0:
+            yield await self._f(event, f"{code} {s['name']} 的上一期财报刚发不久，{self._mins(wait)}后才能发下一期。")
+            return
+        words = clip(words, 100)
+        lo, hi = self._float("cb_min_pct", -80), self._float("cb_max_pct", 80)
+        ch = report = None
+        if random.random() * 100 < self._float("cb_judge_pct", 50):
+            data = await self.llm.json(event, "stock_cb", T.cb_judge_prompt(name, self._stock_line(s), words, lo, hi))
+            if data and data.get("ok") is False:
+                yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
+                return
+            if data:
+                ch, report = self._judge_pct(data.get("pct"), lo, hi), clip(data.get("report"), 400)
+            if ch is None or not report:  # 真判断没成：代码定涨跌，配预设
+                ch = self._roll("cb_min_pct", -80, "cb_max_pct", 80)
+                report = random.choice(T.T_CB_UP if ch >= 0 else T.T_CB_DOWN) + T.no_fee("财报")
+        else:
+            ch = self._roll("cb_min_pct", -80, "cb_max_pct", 80)
+            data = await self.llm.json(event, "stock_cb", T.cb_prompt(name, self._stock_line(s), words, ch)) or {}
+            if data.get("ok") is False:
+                yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
+                return
+            report = clip(data.get("report"), 400) or random.choice(T.T_CB_UP if ch >= 0 else T.T_CB_DOWN) + T.no_fee("财报")
+        self.store.kv_set(f"cbcd:{s['id']}", time.time() + self._float("cb_cooldown_minutes", 120) * 60)
+        self._lock(s["id"], uid, self._float("cb_lock_minutes", 10))
+        new, end, result = self._cmt_hit(s, ch)
+        said = f"【{name}】发布 {code} {s['name']} 本期财报" + (f"：“{words}”" if words else "")
+        lock = self._za_locked(s["id"], uid)
+        tail = f"\n【锁仓】创始人{self._mins(lock)}内不能买卖这支股票" if lock > 0 else ""
+        word = "上涨" if ch >= 0 else "下跌"
+        res = await self._fold(event, [said, report, result + tail], "公司财报", s["name"],
+                               preview=[clip(said, 40), f"{code} {s['name']} 受此影响{word} {abs(ch) * 100:.0f}%"])
+        if res is not None:
+            yield res
+        if end:
+            await self._broadcast(self._finish(s["id"], end, new))
+
+    # ========= 股东大会 =========
+
+    def _meetings(self) -> dict:
+        try:
+            m = json.loads(self.store.kv_get("gdh_all", "{}") or "{}")
+        except ValueError:
+            m = {}
+        return m if isinstance(m, dict) else {}
+
+    def _save_meetings(self, m: dict) -> None:
+        self.store.kv_set("gdh_all", json.dumps(m, ensure_ascii=False))
+
+    async def _pm_uid(self, uid: str, gid: str, text: str) -> bool:
+        """没有触发消息时私聊某人：先走好友私聊，再带群号走临时会话"""
+        bot = self._bot
+        if bot is None or not str(uid).isdigit():
+            return False
+        ways = [{}] + ([{"group_id": int(gid)}] if str(gid).isdigit() else [])
+        for extra in ways:
+            try:
+                ret = await bot.call_action("send_private_msg", user_id=int(uid), message=tidy(text), **extra)
+                if isinstance(ret, dict) and (ret.get("status") == "failed" or ret.get("retcode") not in (None, 0)):
+                    raise RuntimeError(str(ret))
+                return True
+            except Exception as e:
+                logger.warning(f"[交易所] 私聊发给 {uid} 失败: {e}")
+        return False
+
+    async def _say_group(self, gid: str, umo: str, head: str, texts: list[str], preview=None) -> None:
+        """没有触发消息时往群里发：能折叠就折叠，不能就发普通消息"""
+        if self._bot is not None and await self._forward_raw(self._bot, gid, head, texts, preview):
+            return
+        if umo:
+            await self.context.send_message(umo, MessageChain([Plain(text=tidy("\n\n".join(texts)))]))
+
+    @filter.command("gdh")
+    async def cmd_gdh(self, event: AstrMessageEvent):
+        """股东大会：*gdh 代码 议题。创始人召集，股东用 *fy 发言，到点小丁写会议记录，可能改名改主营，股价跟着动"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        p = self._p()
+        mm = re.fullmatch(r"(\d{4})\s+(.+)", self._args(event, "gdh").strip(), flags=re.S)
+        if not mm:
+            yield await self._f(event, f"开股东大会写成 {p}gdh 代码 议题，比如 {p}gdh 6095 公司要不要转型卖棺材。")
+            return
+        code, topic = mm.group(1), clip(mm.group(2).strip(), 60)
+        s = self.store.by_code(gid, code)
+        if s is None or s["status"] != "active":
+            yield await self._f(event, f"{code} 不在市，没有这家公司了。")
+            return
+        if str(s["founder_uid"]) != uid:
+            yield await self._f(event, f"股东大会只有创始人【{s['founder_name']}】能召集。")
+            return
+        if not self._clean(topic):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+        meetings = self._meetings()
+        if str(s["id"]) in meetings:
+            yield await self._f(event, f"{code} {s['name']} 的股东大会正在开，等这场散会再说。")
+            return
+        wait = float(self.store.kv_get(f"gdhcd:{s['id']}", "0") or 0) - time.time()
+        if wait > 0:
+            yield await self._f(event, f"{code} {s['name']} 刚开过股东大会，{self._mins(wait)}后才能再开。")
+            return
+        holders = {str(h["uid"]): h["name"] for h in self.store.holders(s["id"])
+                   if int(h["shares"]) > 0 and str(h["uid"]) != uid}
+        mins = max(1.0, self._float("gdh_minutes", 10))
+        meetings[str(s["id"])] = {
+            "gid": gid, "umo": event.unified_msg_origin, "code": code, "topic": topic,
+            "founder_uid": uid, "founder": name, "end": time.time() + mins * 60,
+            "holders": holders, "speeches": {}, "reminded": False,
+        }
+        self._save_meetings(meetings)
+        self._gdh_events[int(s["id"])] = event
+        self.store.kv_set(f"gdhcd:{s['id']}", time.time() + self._float("gdh_cooldown_minutes", 180) * 60)
+        who = "、".join(f"【{n}】" for n in holders.values()) or "（除了创始人，暂时没有别的股东）"
+        text = (f"【{name}】召集 {code} {s['name']} 股东大会\n【议题】{topic}\n【应到股东】{who}\n"
+                f"【发言方式】{mins:g} 分钟内发 {p}fy {code} 你的发言，每位股东都要发言，说什么都会被记进会议记录")
+        res = await self._fold(event, [text], "股东大会", s["name"], preview=[f"议题：{clip(topic, 30)}", f"{mins:g} 分钟内用 {p}fy {code} 发言"])
+        if res is not None:
+            yield res
+
+    @filter.command("fy")
+    async def cmd_fy(self, event: AstrMessageEvent):
+        """股东大会发言：*fy 代码 发言内容"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        p = self._p()
+        mm = re.fullmatch(r"(\d{4})(?:\s+(.+))?", self._args(event, "fy").strip(), flags=re.S)
+        if not mm:
+            yield await self._f(event, f"股东大会发言写成 {p}fy 代码 你的发言。")
+            return
+        code, words = mm.group(1), (mm.group(2) or "").strip()
+        s = self.store.by_code(gid, code)
+        meetings = self._meetings()
+        m = meetings.get(str(s["id"])) if s is not None else None
+        if m is None:
+            yield await self._f(event, f"{code} 现在没在开股东大会。")
+            return
+        if uid != m["founder_uid"] and uid not in m["holders"]:
+            yield await self._f(event, "你不是这家公司开会时的股东，这场会轮不到你发言。")
+            return
+        if not words:
+            yield await self._f(event, f"股东大会不能不发言，写成 {p}fy {code} 你的发言。")
+            return
+        if not self._clean(words):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+        m["speeches"][uid] = [name, clip(words, 100)]
+        self._save_meetings(meetings)
+        left = max(0, m["end"] - time.time())
+        yield await self._private(event, [f"你在 {code} {s['name']} 股东大会上的发言已记录，{self._mins(left)}后散会。再发一次会覆盖这次。"], "股东大会")
+
+    async def _gdh_tick(self) -> None:
+        """每次行情循环看一眼：快散会了提醒没发言的股东，到点就散会"""
+        meetings = self._meetings()
+        if not meetings:
+            return
+        now = time.time()
+        changed = False
+        for sid, m in list(meetings.items()):
+            if now >= m["end"]:
+                meetings.pop(sid)
+                self._save_meetings(meetings)
+                try:
+                    await self._gdh_settle(int(sid), m)
+                except Exception as e:
+                    logger.warning(f"[交易所] 股东大会 {m.get('code')} 散会出错: {e}")
+                continue
+            if not m.get("reminded") and now >= m["end"] - self._float("gdh_remind_minutes", 3) * 60:
+                m["reminded"] = changed = True
+                s = self.store.stock(int(sid))
+                cname = s["name"] if s is not None else ""
+                for huid in m["holders"]:
+                    if huid not in m["speeches"]:
+                        await self._pm_uid(huid, m["gid"], (
+                            f"【交易所】你是 {m['code']} {cname} 的股东，股东大会还有 {self._mins(m['end'] - now)}散会，"
+                            f"议题是“{m['topic']}”。发 {self._p()}fy {m['code']} 你的发言 参会，不发言会被记成缺席。"))
+        if changed:
+            self._save_meetings(meetings)
+
+    async def _gdh_settle(self, sid: int, m: dict) -> None:
+        s = self.store.stock(sid)
+        event = self._gdh_events.pop(sid, None)
+        if s is None or s["status"] != "active":
+            return
+        speeches = [(n, t) for n, t in m["speeches"].values()]
+        absent = [n for u, n in m["holders"].items() if u not in m["speeches"]]
+        lo, hi = self._float("gdh_min_pct", -80), self._float("gdh_max_pct", 80)
+        judge = random.random() * 100 < self._float("gdh_judge_pct", 50)
+        ch = None if judge else self._roll("gdh_min_pct", -80, "gdh_max_pct", 80)
+        nmax, bmax = self._int("name_max_len", 12), self._int("biz_max_len", 30)
+        data = None
+        if event is not None:
+            data = await self.llm.json(event, "stock_gdh", T.gdh_prompt(
+                m["founder"], self._stock_line(s), m["topic"], speeches, absent, judge, lo, hi, ch or 0, nmax, bmax))
+        minutes = clip((data or {}).get("minutes"), 600)
+        if judge:
+            ch = self._judge_pct((data or {}).get("pct"), lo, hi)
+        if not minutes or ch is None:  # 哪一步没成都退回代码随机加预设
+            data = {}
+            ch = ch if (ch is not None and not judge) else self._roll("gdh_min_pct", -80, "gdh_max_pct", 80)
+            said = "；".join(f"【{n}】说“{t}”" for n, t in speeches) or "没有股东发言"
+            minutes = f"{said}。{random.choice(T.T_GDH)}" + T.no_fee("会议")
+        changes = []
+        new_name = clip(str(data.get("name") or "").strip("“”【】 "), nmax)
+        new_biz = clip(str(data.get("biz") or "").strip(), bmax)
+        if new_name and (new_name == s["name"] or not self._clean(new_name)):
+            new_name = ""
+        if new_biz and (new_biz == s["biz"] or not self._clean(new_biz)):
+            new_biz = ""
+        if new_name or new_biz:
+            self.store.rename(sid, new_name or None, new_biz or None)
+            if new_name:
+                changes.append(f"【改名】{s['name']} → {new_name}")
+            if new_biz:
+                changes.append(f"【主营】{s['biz']} → {new_biz}")
+            s = self.store.stock(sid)
+        self._lock(sid, m["founder_uid"], self._float("gdh_lock_minutes", 10))
+        new, end, result = self._cmt_hit(s, ch)
+        head = (f"【{m['founder']}】召集的 {m['code']} 股东大会散会了\n【议题】{m['topic']}\n"
+                f"【发言】{len(speeches)} 位\n【缺席】{'、'.join(f'【{n}】' for n in absent) or '无'}")
+        body = "\n".join(changes + [result])
+        word = "上涨" if ch >= 0 else "下跌"
+        await self._say_group(m["gid"], m["umo"], f"股东大会-【{s['name']}】", [head, minutes, body],
+                              [f"议题：{clip(m['topic'], 30)}", f"{m['code']} {s['name']} {word} {abs(ch) * 100:.0f}%"])
+        if end:
+            await self._broadcast(self._finish(sid, end, new))
+
+    # ========= 内幕消息 =========
+
+    @filter.command("nm")
+    async def cmd_nm(self, event: AstrMessageEvent):
+        """内幕消息：花钱买小丁一条小道消息，真假和方向由代码决定，真的话下次刷新应验。结果发小窗，话费记给买的人"""
+        event.stop_event()
+        g = await self._gate(event)
+        if g is not None:
+            yield g
+            return
+        gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
+        await self._step(gid)
+        stocks = self.store.active(gid)
+        if not stocks:
+            yield await self._f(event, "交易所里一支股票都没有，没什么内幕可卖。")
+            return
+        day_key = f"nm:{gid}:{uid}:{today()}"
+        used = int(self.store.kv_get(day_key, "0") or 0)
+        limit = self._int("nm_daily_limit", 3)
+        if limit > 0 and used >= limit:
+            yield await self._f(event, f"今天已经买过 {limit} 条内幕了，听多了容易走火入魔，明天再来。")
+            return
+        price = self._int("nm_price", 500)
+        if self.bank.coins(uid, name) < price:
+            yield await self._f(event, f"一条内幕 {price} 金币，你只有 {self.bank.coins(uid, name)}。")
+            return
+        s = random.choice(stocks)
+        up = random.random() < 0.5
+        true = random.random() * 100 < self._float("nm_true_pct", 50)
+        tip = await self.llm.text(event, "stock_nm", T.nm_prompt(name, self._stock_line(s), up))
+        tip = clip(tip, 150) if tip else random.choice(T.T_NM_UP if up else T.T_NM_DOWN).format(
+            code=s["code"], name=s["name"]) + T.no_fee("内幕")
+        if not self.bank.try_spend(uid, price, name):
+            yield await self._f(event, "就差一点，你的钱不够买这条内幕了。")
+            return
+        self.store.kv_set(day_key, used + 1)
+        if true:  # 真消息：下次行情刷新时这支股票额外涨跌一截
+            mag = self._roll("nm_min_pct", 30, "nm_max_pct", 90)
+            pend = float(self.store.kv_get(f"nmmove:{s['id']}", "0") or 0)
+            self.store.kv_set(f"nmmove:{s['id']}", pend + (abs(mag) if up else -abs(mag)))
+        text = f"{tip}\n【花了 {price} 金币】是真是假，下次行情刷新见分晓。别外传。"
+        yield await self._private(event, [text], "内幕消息")
+
     @filter.command("quit")
     async def cmd_quit(self, event: AstrMessageEvent):
         """主动退市：*quit 代码 想说的话。创始人把公司卖掉，卖价是现价乘一个随机倍数，
@@ -1560,6 +1901,11 @@ class DingStockPlugin(Star):
             f"砸完这支股票锁仓 {self._float('za_lock_minutes', 10):g} 分钟，锁着的时候不能买也不能卖。每次调一次模型，话费记给砸钱的人。",
             f"{p}quit 代码 想说的话\n创始人主动把自己的公司卖掉退市，话可以不写。买家出价有高有低，全体股东按卖价强制套现，创始人另拿一笔转让费。"
             f"上市满 {self._float('quit_min_minutes', 30):g} 分钟才能卖。调一次模型，话费记给创始人。",
+            f"{p}cb 代码 想补充的话\n创始人发布公司财报，补充的话可以不写。小丁现编一份财报，市场看完当场涨跌，幅度可能很大。"
+            f"同一家公司 {self._float('cb_cooldown_minutes', 120):g} 分钟只能发一期，发完创始人锁仓 {self._float('cb_lock_minutes', 10):g} 分钟。调一次模型，话费记给创始人。",
+            f"{p}gdh 代码 议题\n创始人召集股东大会。开会期间股东用 {p}fy 代码 你的发言 参会，每位股东都要发言，快散会还没发言的会收到小窗提醒。"
+            f"开 {self._float('gdh_minutes', 10):g} 分钟后小丁写会议记录，所有发言都会被编进去；会上要是决定改名、改主营，公司就真的改，股价也跟着动。调一次模型，话费记给创始人。",
+            f"{p}nm\n花 {self._int('nm_price', 500)} 金币找小丁买一条内幕消息，结果发小窗。消息有真有假，真的话下次行情刷新时应验。每人每天最多买 {self._int('nm_daily_limit', 3)} 条，话费记给买的人。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"

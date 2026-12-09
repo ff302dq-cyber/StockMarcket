@@ -757,5 +757,107 @@
     "type": "int",
     "default": 5,
     "hint": "全群在上面的时间窗里一共能发几次 cmt、cmt 代码、cmtza。填 0 不限"
+  },
+  "cb_judge_pct": {
+    "description": "财报：真判断概率（%）",
+    "type": "float",
+    "default": 50,
+    "hint": "跟 cmt 一样：这么大概率由小丁读完自己编的财报定涨跌，其余由代码先定涨跌、小丁照着编。真判断哪一步没成就退回代码随机加预设"
+  },
+  "cb_min_pct": {
+    "description": "财报：涨跌下限（%）",
+    "type": "float",
+    "default": -80,
+    "hint": "负数是跌"
+  },
+  "cb_max_pct": {
+    "description": "财报：涨跌上限（%）",
+    "type": "float",
+    "default": 80,
+    "hint": ""
+  },
+  "cb_cooldown_minutes": {
+    "description": "财报：同一家公司多久能发一期（分钟）",
+    "type": "float",
+    "default": 120,
+    "hint": ""
+  },
+  "cb_lock_minutes": {
+    "description": "财报：发完创始人锁仓（分钟）",
+    "type": "float",
+    "default": 10,
+    "hint": "锁仓期间创始人不能买卖这支股票，防止发财报拉一把就跑。填 0 不锁"
+  },
+  "gdh_minutes": {
+    "description": "股东大会：开多久（分钟）",
+    "type": "float",
+    "default": 10,
+    "hint": "召集后这么久散会，期间股东用 fy 发言"
+  },
+  "gdh_remind_minutes": {
+    "description": "股东大会：散会前几分钟提醒",
+    "type": "float",
+    "default": 3,
+    "hint": "离散会还剩这么多分钟时，私聊提醒还没发言的股东"
+  },
+  "gdh_judge_pct": {
+    "description": "股东大会：真判断概率（%）",
+    "type": "float",
+    "default": 50,
+    "hint": "这么大概率由小丁读完会议自己定涨跌，其余由代码先定、小丁照着写会议记录。改不改公司名和主营始终由小丁读会议内容决定"
+  },
+  "gdh_min_pct": {
+    "description": "股东大会：涨跌下限（%）",
+    "type": "float",
+    "default": -80,
+    "hint": "负数是跌"
+  },
+  "gdh_max_pct": {
+    "description": "股东大会：涨跌上限（%）",
+    "type": "float",
+    "default": 80,
+    "hint": ""
+  },
+  "gdh_cooldown_minutes": {
+    "description": "股东大会：同一家公司多久能开一次（分钟）",
+    "type": "float",
+    "default": 180,
+    "hint": "从召集那一刻算"
+  },
+  "gdh_lock_minutes": {
+    "description": "股东大会：散会后创始人锁仓（分钟）",
+    "type": "float",
+    "default": 10,
+    "hint": "填 0 不锁"
+  },
+  "nm_price": {
+    "description": "内幕消息：价格",
+    "type": "int",
+    "default": 500,
+    "hint": "这笔钱直接消失，用来回收金币"
+  },
+  "nm_true_pct": {
+    "description": "内幕消息：真消息概率（%）",
+    "type": "float",
+    "default": 50,
+    "hint": "真消息会在下次行情刷新时应验"
+  },
+  "nm_min_pct": {
+    "description": "内幕消息：应验幅度下限（%）",
+    "type": "float",
+    "default": 30,
+    "hint": "真消息应验时，那支股票在下次刷新里额外涨或跌这么多"
+  },
+  "nm_max_pct": {
+    "description": "内幕消息：应验幅度上限（%）",
+    "type": "float",
+    "default": 90,
+    "hint": ""
+  },
+  "nm_daily_limit": {
+    "description": "内幕消息：每人每天几条",
+    "type": "int",
+    "default": 3,
+    "hint": "填 0 不限"
   }
 }

@@ -166,6 +166,13 @@ class StockStore:
         self._q("UPDATE stocks SET price=?, hist=?, last_hour=? WHERE id=?",
                 (float(price), json.dumps(hist[-24:]), int(last_hour), int(sid)))
 
+    def rename(self, sid: int, name: str | None = None, biz: str | None = None) -> None:
+        """股东大会决定改名、改主营"""
+        if name:
+            self._q("UPDATE stocks SET name=? WHERE id=?", (name, int(sid)))
+        if biz:
+            self._q("UPDATE stocks SET biz=? WHERE id=?", (biz, int(sid)))
+
     def end(self, sid: int, status: str, note: str = "") -> None:
         self._q("UPDATE stocks SET status=?, ended=?, end_note=? WHERE id=?",
                 (status, time.time(), note, int(sid)))
