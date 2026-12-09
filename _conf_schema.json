@@ -779,7 +779,7 @@
   "cb_cooldown_minutes": {
     "description": "财报：同一家公司多久能发一期（分钟）",
     "type": "float",
-    "default": 120,
+    "default": 10,
     "hint": ""
   },
   "cb_lock_minutes": {
@@ -821,7 +821,7 @@
   "gdh_cooldown_minutes": {
     "description": "股东大会：同一家公司多久能开一次（分钟）",
     "type": "float",
-    "default": 180,
+    "default": 20,
     "hint": "从召集那一刻算"
   },
   "gdh_lock_minutes": {
@@ -833,7 +833,7 @@
   "nm_price": {
     "description": "内幕消息：价格",
     "type": "int",
-    "default": 500,
+    "default": 1000,
     "hint": "这笔钱直接消失，用来回收金币"
   },
   "nm_true_pct": {
@@ -857,7 +857,7 @@
   "nm_daily_limit": {
     "description": "内幕消息：每人每天几条",
     "type": "int",
-    "default": 3,
+    "default": 15,
     "hint": "填 0 不限"
   }
 }

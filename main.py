@@ -27,7 +27,7 @@ NO_BANK_TIP = "交易所的金库还没接上，请管理员在插件配置里�
     "astrbot_plugin_ding_stock",
     "菌菌",
     "小丁的天象交易所：群友自己写公司上市，股价每隔几分钟完全随机涨跌，金币和辛辛拍卖行通用",
-    "3.12",
+    "3.13",
     "https://github.com/ff302dq-cyber/StockMarcket",
 )
 class DingStockPlugin(Star):
@@ -97,7 +97,7 @@ class DingStockPlugin(Star):
 
     # ========= 营业时间 =========
 
-    CMDS = {"ipo", "buy", "sell", "look", "pred", "cmt", "cmtza", "quit", "gshelp", "cb", "gdh", "fy", "nm"}
+    CMDS = {"ipo", "buy", "sell", "look", "pred", "cmt", "cmtza", "quit", "gshelp", "caib", "gdh", "fy", "nm"}
 
     def _rules(self):
         return S.parse(self._list("schedule_rules"))
@@ -1490,9 +1490,9 @@ class DingStockPlugin(Star):
     def _clean(self, text: str) -> bool:
         return not self._hit(text, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords"))
 
-    @filter.command("cb")
-    async def cmd_cb(self, event: AstrMessageEvent):
-        """财报：*cb 代码 想补充的话。创始人发布本期财报，一半由小丁读懂了定涨跌，一半代码定好让小丁圆。话费记给创始人"""
+    @filter.command("caib")
+    async def cmd_caib(self, event: AstrMessageEvent):
+        """财报：*caib 代码 想补充的话。创始人发布本期财报，一半由小丁读懂了定涨跌，一半代码定好让小丁圆。话费记给创始人"""
         event.stop_event()
         g = await self._gate(event)
         if g is not None:
@@ -1501,9 +1501,9 @@ class DingStockPlugin(Star):
         gid, uid, name = str(event.get_group_id()), str(event.get_sender_id()), self._name(event)
         await self._step(gid)
         p = self._p()
-        mm = re.fullmatch(r"(\d{4})(?:\s+(.+))?", self._args(event, "cb").strip(), flags=re.S)
+        mm = re.fullmatch(r"(\d{4})(?:\s+(.+))?", self._args(event, "caib").strip(), flags=re.S)
         if not mm:
-            yield await self._f(event, f"发财报写成 {p}cb 代码 想补充的话，补充的话可以不写，比如 {p}cb 6095 本季度我们卖出了一千杯奶茶。")
+            yield await self._f(event, f"发财报写成 {p}caib 代码 想补充的话，补充的话可以不写，比如 {p}caib 6095 本季度我们卖出了一千杯奶茶。")
             return
         code, words = mm.group(1), (mm.group(2) or "").strip()
         s = self.store.by_code(gid, code)
@@ -1540,7 +1540,7 @@ class DingStockPlugin(Star):
                 yield await self._f(event, clip(data.get("reply"), 80) or T.T_REJECT_DIRTY)
                 return
             report = clip(data.get("report"), 400) or random.choice(T.T_CB_UP if ch >= 0 else T.T_CB_DOWN) + T.no_fee("财报")
-        self.store.kv_set(f"cbcd:{s['id']}", time.time() + self._float("cb_cooldown_minutes", 120) * 60)
+        self.store.kv_set(f"cbcd:{s['id']}", time.time() + self._float("cb_cooldown_minutes", 10) * 60)
         self._lock(s["id"], uid, self._float("cb_lock_minutes", 10))
         new, end, result = self._cmt_hit(s, ch)
         said = f"【{name}】发布 {code} {s['name']} 本期财报" + (f"：“{words}”" if words else "")
@@ -1633,7 +1633,7 @@ class DingStockPlugin(Star):
         }
         self._save_meetings(meetings)
         self._gdh_events[int(s["id"])] = event
-        self.store.kv_set(f"gdhcd:{s['id']}", time.time() + self._float("gdh_cooldown_minutes", 180) * 60)
+        self.store.kv_set(f"gdhcd:{s['id']}", time.time() + self._float("gdh_cooldown_minutes", 20) * 60)
         who = "、".join(f"【{n}】" for n in holders.values()) or "（除了创始人，暂时没有别的股东）"
         text = (f"【{name}】召集 {code} {s['name']} 股东大会\n【议题】{topic}\n【应到股东】{who}\n"
                 f"【发言方式】{mins:g} 分钟内发 {p}fy {code} 你的发言，每位股东都要发言，说什么都会被记进会议记录")
@@ -1686,7 +1686,9 @@ class DingStockPlugin(Star):
         m["speeches"][uid] = [name, words, record]
         self._save_meetings(meetings)
         left = max(0, m["end"] - time.time())
-        yield await self._private(event, [f"你在 {code} {s['name']} 股东大会上的发言已记入会议记录：\n{record}\n{self._mins(left)}后散会。再发一次会覆盖这次。"], "股东大会")
+        res = await self._s(event, f"{record}\n【已记入 {code} {s['name']} 股东大会记录，{self._mins(left)}后散会，再发一次会覆盖】", "股东发言")
+        if res is not None:
+            yield res
 
     async def _gdh_tick(self) -> None:
         """每次行情循环看一眼：快散会了提醒没发言的股东，到点就散会"""
@@ -1762,7 +1764,7 @@ class DingStockPlugin(Star):
                 f"【发言】{len(speeches)} 位\n【缺席】{'、'.join(f'【{n}】' for n in absent) or '无'}")
         body = "\n".join(changes + [result])
         word = "上涨" if ch >= 0 else "下跌"
-        await self._say_group(m["gid"], m["umo"], f"股东大会-【{s['name']}】", [head, minutes, body],
+        await self._say_group(m["gid"], m["umo"], f"股东散会-【{s['name']}】", [head, minutes, body],
                               [f"议题：{clip(m['topic'], 30)}", f"{m['code']} {s['name']} {word} {abs(ch) * 100:.0f}%"])
         if end:
             await self._broadcast(self._finish(sid, end, new))
@@ -1771,7 +1773,7 @@ class DingStockPlugin(Star):
 
     @filter.command("nm")
     async def cmd_nm(self, event: AstrMessageEvent):
-        """内幕消息：花钱买小丁一条小道消息，真假和方向由代码决定，真的话下次刷新应验。结果发小窗，话费记给买的人"""
+        """内幕消息：花钱买小丁一条小道消息，真假和方向由代码决定，真的话下次刷新应验。消息发群里，话费记给买的人"""
         event.stop_event()
         g = await self._gate(event)
         if g is not None:
@@ -1785,11 +1787,11 @@ class DingStockPlugin(Star):
             return
         day_key = f"nm:{gid}:{uid}:{today()}"
         used = int(self.store.kv_get(day_key, "0") or 0)
-        limit = self._int("nm_daily_limit", 3)
+        limit = self._int("nm_daily_limit", 15)
         if limit > 0 and used >= limit:
             yield await self._f(event, f"今天已经买过 {limit} 条内幕了，听多了容易走火入魔，明天再来。")
             return
-        price = self._int("nm_price", 500)
+        price = self._int("nm_price", 1000)
         if self.bank.coins(uid, name) < price:
             yield await self._f(event, f"一条内幕 {price} 金币，你只有 {self.bank.coins(uid, name)}。")
             return
@@ -1807,8 +1809,10 @@ class DingStockPlugin(Star):
             mag = self._roll("nm_min_pct", 30, "nm_max_pct", 90)
             pend = float(self.store.kv_get(f"nmmove:{s['id']}", "0") or 0)
             self.store.kv_set(f"nmmove:{s['id']}", pend + (abs(mag) if up else -abs(mag)))
-        text = f"{tip}\n【花了 {price} 金币】是真是假，下次行情刷新见分晓。别外传。"
-        yield await self._private(event, [text], "内幕消息")
+        text = f"{tip}\n【{name} 花了 {price} 金币买的】是真是假，下次行情刷新见分晓。"
+        res = await self._s(event, text, "内幕消息")
+        if res is not None:
+            yield res
 
     @filter.command("quit")
     async def cmd_quit(self, event: AstrMessageEvent):
@@ -1916,11 +1920,11 @@ class DingStockPlugin(Star):
             f"砸完这支股票锁仓 {self._float('za_lock_minutes', 10):g} 分钟，锁着的时候不能买也不能卖。每次调一次模型，话费记给砸钱的人。",
             f"{p}quit 代码 想说的话\n创始人主动把自己的公司卖掉退市，话可以不写。买家出价有高有低，全体股东按卖价强制套现，创始人另拿一笔转让费。"
             f"上市满 {self._float('quit_min_minutes', 30):g} 分钟才能卖。调一次模型，话费记给创始人。",
-            f"{p}cb 代码 想补充的话\n创始人发布公司财报，补充的话可以不写。小丁现编一份财报，市场看完当场涨跌，幅度可能很大。"
-            f"同一家公司 {self._float('cb_cooldown_minutes', 120):g} 分钟只能发一期，发完创始人锁仓 {self._float('cb_lock_minutes', 10):g} 分钟。调一次模型，话费记给创始人。",
+            f"{p}caib 代码 想补充的话\n创始人发布公司财报，补充的话可以不写。小丁现编一份财报，市场看完当场涨跌，幅度可能很大。"
+            f"同一家公司 {self._float('cb_cooldown_minutes', 10):g} 分钟只能发一期，发完创始人锁仓 {self._float('cb_lock_minutes', 10):g} 分钟。调一次模型，话费记给创始人。",
             f"{p}gdh 代码 议题\n创始人召集股东大会。开会期间股东用 {p}fy 代码 你的发言 参会，每位股东都要发言，快散会还没发言的会收到小窗提醒。"
             f"开 {self._float('gdh_minutes', 10):g} 分钟后小丁写会议记录，所有发言都会被编进去；会上要是决定改名、改主营，公司就真的改，股价也跟着动。股东每次发言小丁当场记一段，话费记给发言的人；散会写开场和决议那次记给创始人。",
-            f"{p}nm\n花 {self._int('nm_price', 500)} 金币找小丁买一条内幕消息，结果发小窗。消息有真有假，真的话下次行情刷新时应验。每人每天最多买 {self._int('nm_daily_limit', 3)} 条，话费记给买的人。",
+            f"{p}nm\n花 {self._int('nm_price', 1000)} 金币找小丁买一条内幕消息，消息发在群里。消息有真有假，真的话下次行情刷新时应验。每人每天最多买 {self._int('nm_daily_limit', 15)} 条，话费记给买的人。",
             f"{p}look\n看全群股票的现价、较发行价的涨跌、最近几次的走势，最后单独列出你的持仓。结果发小窗。",
             f"股价每隔 {self._int('tick_min_minutes', 3)} 到 {self._int('tick_max_minutes', 8)} 分钟全场随机涨跌一次，不通知，look 里能看到离下次刷新还有多久。"
             "跌破发行价的一成就破产退市，持股清零；冲到发行价的几倍就会被整个收购，股东按顶价套现。"
